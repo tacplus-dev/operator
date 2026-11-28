@@ -40,3 +40,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-28 looper issue Render per-tenant Stratum and the redo service (#2)
 - 2026-11-28 looper issue Render redo as one /system instance in the platform namespace, not in the restore tenant (#57)
 - 2026-11-28 looper issue Pinned images behind their lines: relock (tacplus.lock: tacplus 2.6.14 → 2.6.16, and 1 more) (#56)
+- 2026-11-28 looper issue Release v0.3.0 from main (per-tenant Stratum #2, the /system redo #57), for fleet-seatrials#3 (#58)
