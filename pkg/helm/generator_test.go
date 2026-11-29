@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -294,16 +293,13 @@ func TestSingleNodeKernelValuesAndTemplates(t *testing.T) {
 	}
 }
 
-// TestStatefulServiceWithoutPerReplicaConfigUsesTheSharedKey pins the rule that
-// per-replica config keys belong to kernel (distinct TLS cert per replica), not
-// to StatefulSets in general.
-//
-// A tenant's stratum is a multi-replica StatefulSet whose replicas all read ONE
-// config, and the bundle supplies exactly one entry under its instance,
-// "stratum-<tenant>". When the key was chosen by IsStatefulSet, its configmaps
-// referenced .Values.stratum0.config — which nothing populates — and all three
-// pods died at startup with "data is null or empty".
-func TestStatefulServiceWithoutPerReplicaConfigUsesTheSharedKey(t *testing.T) {
+// TestTenantStratumReadsOneConfigPerMember pins that a tenant's Stratum, a
+// multi-replica StatefulSet, reads one config per member, stratum-<tenant><i>,
+// as kernel does: each member's bootstrap names the host it advertises (#61:
+// left to its hostname, the Java chassis advertised the bare stratum-alpha-0,
+// and kernel refused it). The bundle supplies exactly those keys; a key nothing
+// populates starts the pod with an empty config ("data is null or empty").
+func TestTenantStratumReadsOneConfigPerMember(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
 		Tenants:   []string{"acme"},
@@ -320,15 +316,12 @@ func TestStatefulServiceWithoutPerReplicaConfigUsesTheSharedKey(t *testing.T) {
 
 	for i := range 3 {
 		cm := chartFile(t, charts, fmt.Sprintf("templates/stratum-acme/configmap-%d.yaml", i))
-		if !strings.Contains(cm, `index .Values "stratum-acme" "config"`) {
-			t.Errorf("stratum-acme configmap-%d must reference the shared stratum-acme config value\n--- configmap ---\n%s", i, cm)
-		}
-		if strings.Contains(cm, fmt.Sprintf(`index .Values "stratum-acme%d" "config"`, i)) {
-			t.Errorf("stratum-acme configmap-%d references the stratum-acme%d config value, which nothing populates", i, i)
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values "stratum-acme%d" "config"`, i)) {
+			t.Errorf("stratum-acme configmap-%d must reference the stratum-acme%d config value\n--- configmap ---\n%s", i, i, cm)
 		}
 		// The StatefulSet's checksum annotation must name the same key.
-		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "stratum-acme" "config" | sha256sum | quote }}`, i)) {
-			t.Errorf("stratum-acme statefulset checksum/config-%d must hash stratum-acme's config\n--- statefulset ---\n%s", i, ss)
+		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "stratum-acme%d" "config" | sha256sum | quote }}`, i, i)) {
+			t.Errorf("stratum-acme statefulset checksum/config-%d must hash stratum-acme%d's config\n--- statefulset ---\n%s", i, i, ss)
 		}
 	}
 
@@ -339,13 +332,12 @@ func TestStatefulServiceWithoutPerReplicaConfigUsesTheSharedKey(t *testing.T) {
 		t.Errorf("headless Service must set publishNotReadyAddresses\n--- service ---\n%s", hs)
 	}
 
-	// values.yaml must not carry per-replica placeholders for stratum.
+	// values.yaml carries a placeholder for each member's config.
 	values := chartFile(t, charts, "values.yaml")
-	if strings.Contains(values, "stratum-acme0:") {
-		t.Errorf("values.yaml has a stratum-acme0 placeholder; a tenant's stratum shares one config\n--- values.yaml ---\n%s", values)
-	}
-	if !regexp.MustCompile(`\nstratum-acme:\n  image: [^\n]+\n  config: ""\n`).MatchString(values) {
-		t.Errorf("values.yaml has no stratum-acme entry with a config placeholder\n--- values.yaml ---\n%s", values)
+	for i := range 3 {
+		if !strings.Contains(values, fmt.Sprintf("\nstratum-acme%d:\n  config: \"\"\n", i)) {
+			t.Errorf("values.yaml has no stratum-acme%d config placeholder\n--- values.yaml ---\n%s", i, values)
+		}
 	}
 }
 
