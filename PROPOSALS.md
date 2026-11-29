@@ -10,6 +10,13 @@ the looper then marks it `promoted` or `declined` here with the date.
   kernel's tenants and, on a pruning reconcile, deletes the `TenantNamespace` and so the namespace (with a kept
   `data-redo-restore-0` claim, if #2's render ever ran). Whether it stays reserved, gives up its namespace, or retires
   with its tid still reserved is Jody's decision (tacplus-dev/roadmap decisions/s2s-never-crosses-tenants-2026-10-31.md).
+- **Have every chassis honor `SERVICE_ADVERTISE_HOST`, not only Go's** (2026-11-29, #61): the chart now tells every
+  pod the cluster FQDN its health advertises (`<name>.<ns>.svc.cluster.local` for a Deployment's replica,
+  `$(POD_NAME).<svc>.<ns>.svc.cluster.local` for a StatefulSet member), because kernel refuses a bare hostname and the
+  Go chassis advertises `os.Hostname()` otherwise. In tacplus 2.6 only the Go chassis reads the variable: the Rust one
+  advertises `$HOSTNAME` and the Java one `InetAddress.getLocalHost().getHostName()`, so a Rust or Java service in a
+  Deployment (hostname without a subdomain) would still advertise a bare name. A tacplus bug to file once such a
+  service is deployed, or now if one is (tacplus `pkg/templates/{rust,java}/types/service_manager*`).
 - **Keep eventbus's volumes when it scales down, as a StatefulSet's are** (2026-11-28, #54): eventbus is rendered as
   one Deployment per replica with a chart-templated PVC, `eventbus<i>-data`, so `eventbus_nodes` going down makes
   Helm delete the claims past the new count with their data, while a StatefulSet's claims are kept and named in the

@@ -863,6 +863,41 @@ func podServiceAccountLines(svc serviceSpec) string {
 	return b.String()
 }
 
+// imagePullSecretsLines names the chart's pull secret on svc's pods, but only
+// where the chart puts it: templates/registry-secret.yaml lands in the chart's
+// namespace, never in a tenant's, so a tenant instance naming it named a
+// Secret its namespace never has (FailedToRetrieveImagePullSecret on every
+// tenant pod, #61).
+func imagePullSecretsLines(svc serviceSpec) string {
+	if svc.Namespace != "" {
+		return ""
+	}
+	return "      {{- include \"schematic.imagePullSecrets\" . | nindent 6 }}\n"
+}
+
+// advertiseHostEnvLine tells the chassis the host its health advertises
+// (SERVICE_ADVERTISE_HOST): left to itself a Go service advertises its
+// os.Hostname(), and kernel refuses a host that is neither an IP address nor
+// an FQDN, which a pod's hostname is not: every tenant service crash-looped at
+// its first health publish (#61). host is the cluster FQDN the pod is reached
+// at, the form every endpoint the operator writes takes.
+func advertiseHostEnvLine(host string) string {
+	return fmt.Sprintf("        - name: SERVICE_ADVERTISE_HOST\n          value: %s\n", host)
+}
+
+// configSelectResources are the StatefulSet init container's requests and
+// limits. A tenant namespace's ResourceQuota (deploymentproxy's) holds
+// requests.cpu, requests.memory and limits.memory, so the API server refuses a
+// pod with any container that leaves one unset: without these no tenant
+// Stratum pod was ever created (#61). It copies one file.
+const configSelectResources = `        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 32Mi
+`
+
 func automountServiceAccountTokenLine(svc serviceSpec) string {
 	if svc.AutomountServiceAccountToken == nil {
 		return ""
@@ -2413,9 +2448,8 @@ spec:
 			ssBuf.WriteString(fmt.Sprintf(`        checksum/config-%d: {{ %s | sha256sum | quote }}
 `, i, valuesRef(configValueKey(svc, i), "config")))
 		}
-		ssBuf.WriteString(`    spec:
-      {{- include "schematic.imagePullSecrets" . | nindent 6 }}
-`)
+		ssBuf.WriteString("    spec:\n")
+		ssBuf.WriteString(imagePullSecretsLines(svc))
 		ssBuf.WriteString(podServiceAccountLines(svc))
 		// The StatefulSet path was missing this while the Deployment path had it,
 		// so the two services that own a volumeClaimTemplate -- kernel and stratum
@@ -2427,7 +2461,7 @@ spec:
       - name: config-select
         image: busybox:1.36
         command: ["sh", "-c", "ORDINAL=${HOSTNAME##*-}; cp /configs/config-${ORDINAL}/config.yaml /bootstrap/bootstrap.yaml"]
-        volumeMounts:
+` + configSelectResources + `        volumeMounts:
         - name: bootstrap
           mountPath: /bootstrap
 `)
@@ -2458,6 +2492,9 @@ spec:
             fieldRef:
               fieldPath: metadata.name
 `, svc.Name, valuesRef(svc.Name, "image"), bootstrapEnv))
+		// A member's name under the headless Service; $(POD_NAME) expands
+		// because it is declared just above.
+		ssBuf.WriteString(advertiseHostEnvLine(deployment.ServiceHost("$(POD_NAME)."+svc.Name, ns)))
 		if jo := javaOptsEnv(svc); jo != "" {
 			ssBuf.WriteString(jo)
 		}
@@ -2581,8 +2618,7 @@ spec:
 `, valuesRef(svc.Name, "serviceConfig")))
 			}
 			deployBuf.WriteString(fmt.Sprintf(`    spec:
-      {{- include "schematic.imagePullSecrets" . | nindent 6 }}
-%s
+%s%s
       hostname: %s
 %s%s      containers:
       - name: %s
@@ -2599,7 +2635,10 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.name
-`, podServiceAccountLines(svc), name, archTolerationLines()+nodePoolLines(svc)+spreadAcrossNodesLines(svc), pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
+`, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, archTolerationLines()+nodePoolLines(svc)+spreadAcrossNodesLines(svc), pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
+			// The replica's own ClusterIP Service (addService), which reaches
+			// this pod alone.
+			deployBuf.WriteString(advertiseHostEnvLine(deployment.ServiceHost(name, ns)))
 			if jo := javaOptsEnv(svc); jo != "" {
 				deployBuf.WriteString(jo)
 			}
