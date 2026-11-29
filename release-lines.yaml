@@ -1,0 +1,7 @@
+# The release lines operator retired before their year (tacplus-dev/tacplus
+# docs/VERSIONING.md gives a minor twelve months; only Jody retires one
+# earlier). A retired line takes no backport and no patch release, and the
+# branch release builds it no more (tacplus-dev/looper#292); its branch stays
+# for its tags' history. Each entry: the branch, the date and the decision.
+retired:
+  release/0.1: "2026-11-29, Jody: v0.3.0 carries all of it plus #2 and #57, seatrials runs 0.3; the line cannot pass its gates against today's registry (#59)"

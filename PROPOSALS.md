@@ -4,6 +4,14 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **Pin a release line's registry and dependency contracts, as its toolchain is** (2026-11-29, #59,
+  tacplus-dev/tacplus#1036): `just gates` runs `tacplus build --tag latest`. That reads every dependency's contract,
+  and the registry the operator embeds, as they are today. A line therefore breaks overnight when another repository
+  changes its contract: `release/0.1` went red when redo#19 made redo a `/system` service, and no commit or relock of
+  the line could fix it, so Jody retired the line (`release-lines.yaml`, `decisions/2026-11-29-release-0.1-retired.md`).
+  0.3 will meet the same thing the first time a dependency's contract moves under it. A pin per line belongs in
+  tacplus (`tacplus.lock` recording the contracts' and the registry's versions); it is a feature there, awaiting
+  design and Jody.
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes
