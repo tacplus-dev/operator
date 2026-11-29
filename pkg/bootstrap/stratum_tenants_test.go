@@ -56,6 +56,12 @@ func writeStratumConfigDir(t *testing.T, dir string, cfg *protoOperator.Config, 
 func stratumConfigs(t *testing.T, dir string, cfg *protoOperator.Config) map[string]string {
 	t.Helper()
 	writeStratumConfigDir(t, dir, cfg, "{}\n")
+	return configValuesIn(t, dir)
+}
+
+// configValuesIn is stratumConfigs for a config dir already written.
+func configValuesIn(t *testing.T, dir string) map[string]string {
+	t.Helper()
 	dc, err := BuildDeployConfigs(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -94,18 +100,19 @@ func bootstrapTenants(t *testing.T, dc *DeployConfigs) map[string]*protoKernel.B
 }
 
 // Each tenant's Stratum gets its bootstrap under its own instance,
-// stratum-<tenant>: every listed tenant but restore, and people. There is no
-// shared stratum, and no search members.
+// stratum-<tenant>, one per member as kernel's are (stratum-<tenant>0, ...):
+// every listed tenant but restore, and people. There is no shared stratum, and
+// no search members.
 func TestEveryTenantsStratumGetsItsBootstrap(t *testing.T) {
 	cfg := stratumTestConfig(t)
 	cfg.Tenants = append(cfg.Tenants, "restore")
 	configs := stratumConfigs(t, t.TempDir(), cfg)
-	for _, key := range []string{"stratum-acme", "stratum-beta", "stratum-people"} {
+	for _, key := range []string{"stratum-acme0", "stratum-beta0", "stratum-people0"} {
 		if configs[key] == "" {
 			t.Errorf("no %s bootstrap", key)
 		}
 	}
-	for _, key := range []string{"stratum", "stratum-search", "stratum-restore"} {
+	for _, key := range []string{"stratum", "stratum-acme", "stratum-search", "stratum-restore", "stratum-restore0"} {
 		if _, ok := configs[key]; ok {
 			t.Errorf("a %s bootstrap is rendered", key)
 		}
@@ -121,7 +128,7 @@ func TestEveryTenantsStratumGetsItsBootstrap(t *testing.T) {
 // (disk_persistence) is left.
 func TestStratumBootstrapCarriesMemberPort(t *testing.T) {
 	configs := stratumConfigs(t, t.TempDir(), stratumTestConfig(t))
-	for _, key := range []string{"stratum-acme", "stratum-beta", "stratum-people"} {
+	for _, key := range []string{"stratum-acme0", "stratum-beta0", "stratum-people0"} {
 		var fields map[string]any
 		if err := yaml.Unmarshal([]byte(configs[key]), &fields); err != nil {
 			t.Fatal(err)
@@ -136,6 +143,37 @@ func TestStratumBootstrapCarriesMemberPort(t *testing.T) {
 		if _, ok := fields["disk_persistence"]; ok {
 			t.Errorf("%s carries disk_persistence", key)
 		}
+	}
+}
+
+// Stratum's Java chassis advertises its bootstrap's listen_address.host in
+// its health, and its hostname when that is 0.0.0.0: a StatefulSet pod's
+// hostname is bare (stratum-alpha-0), and kernel refuses a host that is not an
+// IP or an FQDN. On seatrials (2026-11-29, #61) every tenant's Stratum died at
+// its first health publish of it. Each member's bootstrap names the member
+// itself, under its headless Service, as its seed does; its gRPC server binds
+// the port on every address all the same.
+func TestStratumBootstrapAdvertisesItsMember(t *testing.T) {
+	cfg := deploymentFixtureConfig()
+	cfg.Topology.StratumMembers = 2
+	configs := configValuesIn(t, writeDeploymentFixture(t, cfg))
+	for key, host := range map[string]string{
+		"stratum-acme0":   "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
+		"stratum-acme1":   "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
+		"stratum-people0": "stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local",
+		"stratum-people1": "stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local",
+	} {
+		var fields map[string]any
+		if err := yaml.Unmarshal([]byte(configs[key]), &fields); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"host": host, "port": 8443}
+		if got := fields["listen_address"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s listen_address = %v, want %v", key, got, want)
+		}
+	}
+	if _, ok := configs["stratum-acme2"]; ok {
+		t.Error("a bootstrap for a third member of two")
 	}
 }
 

@@ -41,10 +41,11 @@ type DeployConfigs struct {
 	EventbusConfig []byte
 	OauthConfig    []byte
 	OpaConfig      []byte
-	// StratumConfigs holds each tenant's Stratum bootstrap YAML, keyed by its
-	// instance, stratum-<tenant> (helm.StratumTenants). The bytes are the same
-	// for every tenant: nothing in it names the tenant, which kernel derives
-	// from the delegate, and its seeds are state kernel delivers.
+	// StratumConfigs holds the bootstrap YAML of each member of each tenant's
+	// Stratum, keyed stratum-<tenant><i> (helm.StratumMemberConfigKey). They
+	// differ only in the host each member advertises (listen_address): nothing
+	// in them names the tenant, which kernel derives from the delegate, and the
+	// seeds are state kernel delivers.
 	StratumConfigs  map[string][]byte
 	RedoConfig      []byte
 	BlobstoreConfig []byte
@@ -458,19 +459,30 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// ended "grpcconfig.member_port.listen_address and target_address are
 	// required"). The member port listens where the chart sends the members
 	// (the seed_members' port) and forwards to Hazelcast on loopback.
-	stratumConfigYAML, err := buildSvc(stratumServiceName, func(f map[string]any) {
-		f["member_port"] = map[string]any{
-			"listen_address": map[string]any{"host": "0.0.0.0", "port": int64(helm.StratumMemberPort)},
-			"target_address": map[string]any{"host": "127.0.0.1", "port": int64(helm.StratumMemberTargetPort)},
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	// One per tenant's Stratum, as the chart renders them.
+	//
+	// One per member of each tenant's Stratum, as the chart reads them
+	// (helm.StratumMemberConfigKey): its Java chassis advertises
+	// listen_address.host in its health, and its bare hostname when that is
+	// 0.0.0.0, which kernel refuses (seatrials, 2026-11-29, #61: "must be a valid
+	// IP address or FQDN, got: stratum-alpha-0"). So each names its member under
+	// the headless Service; its gRPC server binds the port on every address all
+	// the same.
 	stratumConfigs := map[string][]byte{}
 	for _, tenant := range helm.StratumTenants(chartCfg) {
-		stratumConfigs[helm.TenantInstanceName(stratumServiceName, tenant)] = stratumConfigYAML
+		for i := range helm.StratumMembers(chartCfg) {
+			host := helm.StratumMemberHost(chartCfg, tenant, i)
+			data, err := buildSvc(stratumServiceName, func(f map[string]any) {
+				f["listen_address"] = map[string]any{"host": host, "port": int64(8443)}
+				f["member_port"] = map[string]any{
+					"listen_address": map[string]any{"host": "0.0.0.0", "port": int64(helm.StratumMemberPort)},
+					"target_address": map[string]any{"host": "127.0.0.1", "port": int64(helm.StratumMemberTargetPort)},
+				}
+			})
+			if err != nil {
+				return nil, err
+			}
+			stratumConfigs[helm.StratumMemberConfigKey(tenant, i)] = data
+		}
 	}
 
 	// timedb and graphdb went to the boneyard 2026-08-25 (BIG GOAL 3, first

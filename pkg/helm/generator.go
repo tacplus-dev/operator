@@ -428,14 +428,26 @@ func StratumMembers(cfg *protoOperator.Config) int32 {
 // Getting this wrong produces seeds that never resolve, and Hazelcast never
 // forms a cluster: no error, just members that each sit alone.
 func StratumSeedMembers(cfg *protoOperator.Config, tenant string) []string {
-	name := TenantInstanceName(stratumServiceName, tenant)
-	ns := deployment.TenantNamespaceOf(cfg, tenant)
 	n := StratumMembers(cfg)
 	members := make([]string, 0, n)
 	for i := int32(0); i < n; i++ {
-		members = append(members, fmt.Sprintf("%s:%d", deployment.ServiceHost(fmt.Sprintf("%s-%d.%s", name, i, name), ns), StratumMemberPort))
+		members = append(members, fmt.Sprintf("%s:%d", StratumMemberHost(cfg, tenant, i), StratumMemberPort))
 	}
 	return members
+}
+
+// StratumMemberHost is member i of tenant's Stratum under its headless
+// Service, "<pod>.<headless Service>.<namespace>.svc.cluster.local": the name
+// its seed carries, and the host its bootstrap's listen_address advertises.
+func StratumMemberHost(cfg *protoOperator.Config, tenant string, i int32) string {
+	name := TenantInstanceName(stratumServiceName, tenant)
+	return deployment.ServiceHost(fmt.Sprintf("%s-%d.%s", name, i, name), deployment.TenantNamespaceOf(cfg, tenant))
+}
+
+// StratumMemberConfigKey is the values key of member i's bootstrap in
+// tenant's Stratum: one per member, as kernel's (configValueKey).
+func StratumMemberConfigKey(tenant string, i int32) string {
+	return fmt.Sprintf("%s%d", TenantInstanceName(stratumServiceName, tenant), i)
 }
 
 // blobstore's two in-cluster ports, which are `Config.http_listener`'s and
@@ -605,12 +617,15 @@ type serviceSpec struct {
 	//
 	// This is a property of the CONFIG, not of the workload kind. Kernel needs it
 	// because every replica carries a distinct TLS certificate, and the bundle
-	// supplies those as bootstrap0..N. Every other service — including stateful
-	// ones — has a single config that all replicas read, and the bundle supplies
-	// exactly one entry under the service name. Keying this off IsStatefulSet
-	// made stratum's configmaps reference .Values.stratum0.config, which nothing
-	// populates, so all three pods started with an empty config and died with
-	// "data is null or empty".
+	// supplies those as bootstrap0..N. A tenant's Stratum needs it because each
+	// member's bootstrap names the host it advertises (StratumMemberHost): its
+	// Java chassis otherwise advertises its bare hostname, which kernel refuses
+	// (#61); the bundle supplies those as stratum-<tenant>0..N. Every other
+	// service — including stateful ones — has a single config that all replicas
+	// read, and the bundle supplies exactly one entry under the service name.
+	// Keying this off IsStatefulSet once made stratum's configmaps reference
+	// .Values.stratum0.config, which nothing populated, so all three pods
+	// started with an empty config and died with "data is null or empty".
 	PerReplicaConfig bool
 	// ConfigOverrideMount, if true, mounts the optional ConfigMap
 	// kernelConfigOverrideConfigMap at kernelConfigOverrideDir: the runtime write
@@ -1237,7 +1252,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			Name: TenantInstanceName(stratumServiceName, tenant), Replicas: members, Image: g.imageRef(cfg, stratumServiceName),
 			TenantInstance: true, Tenant: tenant, Namespace: tenantNamespace(tenant),
 			HasGRPC: true, HasHazelcast: true, ListenPort: 8443, IsStatefulSet: true,
-			ZoneSpread: true, LongStartup: true,
+			ZoneSpread: true, LongStartup: true, PerReplicaConfig: true,
 			// Measured 2026-09-19 on the live fleet: ~10m steady per replica.
 			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "50m", JavaHeap: "1g", JavaHeapMin: "128m"}))
 	}
