@@ -24,7 +24,11 @@ the looper then marks it `promoted` or `declined` here with the date.
   Go chassis advertises `os.Hostname()` otherwise. In tacplus 2.6 only the Go chassis reads the variable: the Rust one
   advertises `$HOSTNAME` and the Java one `InetAddress.getLocalHost().getHostName()`, so a Rust or Java service in a
   Deployment (hostname without a subdomain) would still advertise a bare name. A tacplus bug to file once such a
-  service is deployed, or now if one is (tacplus `pkg/templates/{rust,java}/types/service_manager*`).
+  service is deployed, or now if one is (tacplus `pkg/templates/{rust,java}/types/service_manager*`). Stratum, the one
+  Java service the operator renders, is covered without it: the Java chassis advertises its bootstrap's
+  `listen_address.host` when it is not 0.0.0.0, so each member gets a bootstrap of its own naming its FQDN (#61,
+  deploy V: before it every tenant Stratum died of `got: stratum-alpha-0`). Once the chassis reads the variable, those
+  per-member bootstraps can be one again.
 - **Keep eventbus's volumes when it scales down, as a StatefulSet's are** (2026-11-28, #54): eventbus is rendered as
   one Deployment per replica with a chart-templated PVC, `eventbus<i>-data`, so `eventbus_nodes` going down makes
   Helm delete the claims past the new count with their data, while a StatefulSet's claims are kept and named in the
