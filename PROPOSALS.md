@@ -23,12 +23,18 @@ the looper then marks it `promoted` or `declined` here with the date.
   `$(POD_NAME).<svc>.<ns>.svc.cluster.local` for a StatefulSet member), because kernel refuses a bare hostname and the
   Go chassis advertises `os.Hostname()` otherwise. In tacplus 2.6 only the Go chassis reads the variable: the Rust one
   advertises `$HOSTNAME` and the Java one `InetAddress.getLocalHost().getHostName()`, so a Rust or Java service in a
-  Deployment (hostname without a subdomain) would still advertise a bare name. A tacplus bug to file once such a
-  service is deployed, or now if one is (tacplus `pkg/templates/{rust,java}/types/service_manager*`). Stratum, the one
-  Java service the operator renders, is covered without it: the Java chassis advertises its bootstrap's
-  `listen_address.host` when it is not 0.0.0.0, so each member gets a bootstrap of its own naming its FQDN (#61,
-  deploy V: before it every tenant Stratum died of `got: stratum-alpha-0`). Once the chassis reads the variable, those
-  per-member bootstraps can be one again.
+  Deployment (hostname without a subdomain) would still advertise a bare name (tacplus
+  `pkg/templates/{rust,java}/types/service_manager*`). Stratum, the one Java service the operator renders that is dialled
+  by its health, is covered without it: the Java chassis advertises its bootstrap's `listen_address.host` when it is not
+  0.0.0.0, so each member gets a bootstrap of its own naming its FQDN (#61, deploy V: before it every tenant Stratum died
+  of `got: stratum-alpha-0`). The Rust services the operator renders (redo, gateway, oauth, messaging, mailbox) are
+  covered by `HOSTNAME` set to the same FQDN (`AdvertisesHostname`; #61, deploy Z: every tenant Stratum failed to reach
+  redo at its bare `redo-0:8443`); the Rust chassis binds its `listen_address`, so an FQDN cannot go there. Not covered:
+  an app or tenant service on the Rust chassis, whose language the operator does not know (llmproxy is one). How the
+  chassis should learn its host is a decision, not a bug to file: the uni-config decision (operator#17, tacplus#262) has
+  no per-pod env var carry configuration, which says a bootstrap field (an advertise address apart from the bind
+  address) rather than this variable. Once every chassis reads one, the per-member Stratum bootstraps and
+  `AdvertisesHostname` can go.
 - **Keep eventbus's volumes when it scales down, as a StatefulSet's are** (2026-11-28, #54): eventbus is rendered as
   one Deployment per replica with a chart-templated PVC, `eventbus<i>-data`, so `eventbus_nodes` going down makes
   Helm delete the claims past the new count with their data, while a StatefulSet's claims are kept and named in the
