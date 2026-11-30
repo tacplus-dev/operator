@@ -36,11 +36,14 @@ type DeployConfigs struct {
 	// by service name. Platform services each have a named field above because
 	// the platform's service set is fixed; an app's is not known until its
 	// config declares it, so those cannot be fields.
-	AppConfigs     map[string][]byte
-	GatewayConfig  []byte
-	EventbusConfig []byte
-	OauthConfig    []byte
-	OpaConfig      []byte
+	AppConfigs    map[string][]byte
+	GatewayConfig []byte
+	// EventbusConfigs holds each eventbus replica's bootstrap YAML, keyed
+	// eventbus<i> as the chart reads them (PerReplicaConfig). They differ only
+	// in the host each advertises (listen_address, helm.EventbusReplicaHost).
+	EventbusConfigs map[string][]byte
+	OauthConfig     []byte
+	OpaConfig       []byte
 	// StratumConfigs holds the bootstrap YAML of each member of each tenant's
 	// Stratum, keyed stratum-<tenant><i> (helm.StratumMemberConfigKey). They
 	// differ only in the host each member advertises (listen_address): nothing
@@ -432,9 +435,22 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		return nil, err
 	}
 
-	eventbusConfigYAML, err := buildSvc("eventbus", nil)
-	if err != nil {
-		return nil, err
+	// One per eventbus replica: its Java chassis advertises listen_address.host
+	// in its health, and its hostname when that is 0.0.0.0, the bare eventbus0
+	// that resolves in the platform namespace alone. Every tenant's tenantecho
+	// dialled eventbus0:8443 and failed (seatrials deploy AB, #61). So each names
+	// its replica's own Service in full, as SERVICE_ADVERTISE_HOST does; its gRPC
+	// server binds the port on every address all the same.
+	eventbusConfigs := map[string][]byte{}
+	for i := range chartCfg.GetTopology().GetEventbusNodes() {
+		host := helm.EventbusReplicaHost(chartCfg, i)
+		data, err := buildSvc("eventbus", func(f map[string]any) {
+			f["listen_address"] = map[string]any{"host": host, "port": int64(8443)}
+		})
+		if err != nil {
+			return nil, err
+		}
+		eventbusConfigs[fmt.Sprintf("eventbus%d", i)] = data
 	}
 
 	// msggateway, anthropic and openai used to have their configs built here.
@@ -547,7 +563,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		PersonalauthConfig:      personalauthConfigYAML,
 		AppConfigs:              appConfigs,
 		GatewayConfig:           gatewayConfigYAML,
-		EventbusConfig:          eventbusConfigYAML,
+		EventbusConfigs:         eventbusConfigs,
 		OauthConfig:             oauthConfigYAML,
 		OpaConfig:               opaConfigYAML,
 		StratumConfigs:          stratumConfigs,
@@ -673,7 +689,6 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 		{"mailbox", dc.MailboxConfig},
 		{"personalauth", dc.PersonalauthConfig},
 		{"gateway", dc.GatewayConfig},
-		{"eventbus", dc.EventbusConfig},
 		{"oauth", dc.OauthConfig},
 		{"opa", dc.OpaConfig},
 		{redoInstanceName, dc.RedoConfig},
@@ -684,7 +699,13 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 		}
 	}
 
-	// Each tenant's Stratum, keyed by its instance.
+	// Each eventbus replica and each tenant's Stratum member, keyed as the
+	// chart reads them.
+	for name, data := range dc.EventbusConfigs {
+		if len(data) > 0 {
+			vals[name] = map[string]interface{}{"config": string(data)}
+		}
+	}
 	for name, data := range dc.StratumConfigs {
 		if len(data) > 0 {
 			vals[name] = map[string]interface{}{"config": string(data)}

@@ -444,6 +444,13 @@ func StratumMemberHost(cfg *protoOperator.Config, tenant string, i int32) string
 	return deployment.ServiceHost(fmt.Sprintf("%s-%d.%s", name, i, name), deployment.TenantNamespaceOf(cfg, tenant))
 }
 
+// EventbusReplicaHost is eventbus replica i under its own ClusterIP Service,
+// "eventbus<i>.<namespace>.svc.cluster.local": the host its bootstrap's
+// listen_address advertises, as SERVICE_ADVERTISE_HOST names it.
+func EventbusReplicaHost(cfg *protoOperator.Config, i int32) string {
+	return deployment.ServiceHost(fmt.Sprintf("eventbus%d", i), deployment.PlatformNamespace(cfg))
+}
+
 // StratumMemberConfigKey is the values key of member i's bootstrap in
 // tenant's Stratum: one per member, as kernel's (configValueKey).
 func StratumMemberConfigKey(tenant string, i int32) string {
@@ -620,9 +627,12 @@ type serviceSpec struct {
 	// supplies those as bootstrap0..N. A tenant's Stratum needs it because each
 	// member's bootstrap names the host it advertises (StratumMemberHost): its
 	// Java chassis otherwise advertises its bare hostname, which kernel refuses
-	// (#61); the bundle supplies those as stratum-<tenant>0..N. Every other
-	// service — including stateful ones — has a single config that all replicas
-	// read, and the bundle supplies exactly one entry under the service name.
+	// (#61); the bundle supplies those as stratum-<tenant>0..N. eventbus, Java as
+	// well, needs it for the same reason (EventbusReplicaHost): its bare
+	// eventbus0 resolves in no tenant namespace (#61); the bundle supplies
+	// eventbus0..N. Every other service — including stateful ones — has a
+	// single config that all replicas read, and the bundle supplies exactly one
+	// entry under the service name.
 	// Keying this off IsStatefulSet once made stratum's configmaps reference
 	// .Values.stratum0.config, which nothing populated, so all three pods
 	// started with an empty config and died with "data is null or empty".
@@ -1234,7 +1244,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
           value: %s
 `, kernelTokenAudience()),
 			MemRequest: "384Mi", MemLimit: "1Gi", CpuRequest: "250m", JavaHeap: "512m", JavaHeapMin: "128m"},
-		withKernelServiceAuth(serviceSpec{Name: "eventbus", Replicas: topo.EventbusNodes, Image: g.imageRef(cfg, "eventbus"), HasGRPC: true, HasPVC: true, Storage: "4Gi", ListenPort: 8443,
+		withKernelServiceAuth(serviceSpec{Name: "eventbus", Replicas: topo.EventbusNodes, Image: g.imageRef(cfg, "eventbus"), HasGRPC: true, HasPVC: true, Storage: "4Gi", ListenPort: 8443, PerReplicaConfig: true,
 			// Measured 2026-09-19 on the live fleet: ~30m steady. 250m reserved
 			// 8x what it used and, with three fleets' worth of 250m Java pods,
 			// left the 2-vCPU nodes at 99% requested while 6% busy.
@@ -1605,7 +1615,7 @@ func valuesRef(key, field string) string {
 // Kernel uses per-replica keys (kernel0, kernel1, …) because each replica has a
 // distinct TLS certificate and the bundle supplies them as bootstrap0..N. Every
 // other service shares one config under the service name. The configmap and the
-// StatefulSet's checksum annotation must agree, so both go through here.
+// workload's checksum annotation must agree, so both go through here.
 func configValueKey(svc serviceSpec, i int) string {
 	if svc.PerReplicaConfig {
 		return fmt.Sprintf("%s%d", svc.Name, i)
@@ -2642,7 +2652,7 @@ spec:
 %s        {{- include "schematic.labels" . | nindent 8 }}
       annotations:
         checksum/config: {{ %s | sha256sum | quote }}
-`, name, ns, strategy, name, name, servicePodLabelLine(svc)+edgePodLabelLine(svc), valuesRef(svc.Name, "config")))
+`, name, ns, strategy, name, name, servicePodLabelLine(svc)+edgePodLabelLine(svc), valuesRef(configValueKey(svc, i), "config")))
 			if svc.HasServiceConfig {
 				deployBuf.WriteString(fmt.Sprintf(`        checksum/service-config: {{ %s | sha256sum | quote }}
 `, valuesRef(svc.Name, "serviceConfig")))

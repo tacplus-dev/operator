@@ -75,7 +75,7 @@ func TestDeploymentConfigsUseFullServiceNames(t *testing.T) {
 	if !slices.Equal(members, want) {
 		t.Errorf("kernel members = %v, want %v", members, want)
 	}
-	for name, cfgYAML := range map[string][]byte{"gateway": dc.GatewayConfig, "eventbus": dc.EventbusConfig, "operator": dc.OperatorBootstrapConfig} {
+	for name, cfgYAML := range map[string][]byte{"gateway": dc.GatewayConfig, "eventbus": dc.EventbusConfigs["eventbus0"], "operator": dc.OperatorBootstrapConfig} {
 		for _, host := range want {
 			if !bytes.Contains(cfgYAML, []byte("host: "+host)) {
 				t.Errorf("%s config does not name kernel endpoint %s:\n%s", name, host, cfgYAML)

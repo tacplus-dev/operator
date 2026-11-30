@@ -75,7 +75,6 @@ func BuildBundle(cfgDir string) (*Bundle, error) {
 		{"mailbox", dc.MailboxConfig},
 		{"personalauth", dc.PersonalauthConfig},
 		{"gateway", dc.GatewayConfig},
-		{"eventbus", dc.EventbusConfig},
 		{"oauth", dc.OauthConfig},
 		{"opa", dc.OpaConfig},
 		{redoInstanceName, dc.RedoConfig},
@@ -85,7 +84,13 @@ func BuildBundle(cfgDir string) (*Bundle, error) {
 			svcs[pair.name] = string(pair.data)
 		}
 	}
-	// Each tenant's Stratum, and the application's own services.
+	// Each eventbus replica, each tenant's Stratum member, and the
+	// application's own services.
+	for name, data := range dc.EventbusConfigs {
+		if len(data) > 0 {
+			svcs[name] = string(data)
+		}
+	}
 	for name, data := range dc.StratumConfigs {
 		if len(data) > 0 {
 			svcs[name] = string(data)
