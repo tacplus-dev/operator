@@ -1362,6 +1362,35 @@ func TestReplaceStuckOldRevisionPods(t *testing.T) {
 	}
 }
 
+// #61: a tenant's Stratum runs in its tenant namespace, Parallel, and is stuck
+// on an old revision all the same. Helm annotates it with the release's
+// namespace, the platform's, not the namespace it lives in.
+func TestReplaceStuckOldRevisionPodsInTenantNamespace(t *testing.T) {
+	const platformNs, tenantNs = "tac-prod", "tac-prod-a1b2c3d4"
+	st := stuckRevisionTestStatefulSet()
+	st.Name, st.Namespace = "stratum-acme", tenantNs
+	st.Annotations["meta.helm.sh/release-namespace"] = platformNs
+	st.Spec.PodManagementPolicy = appsv1.ParallelPodManagement
+	st.Spec.Selector.MatchLabels = map[string]string{"app": "stratum-acme"}
+	pod := stuckRevisionTestPod("stratum-acme-0", "kernel-a", false, "CrashLoopBackOff")
+	pod.Namespace = tenantNs
+	pod.Labels["app"] = "stratum-acme"
+	cl := fake.NewClientBuilder().WithScheme(immutableTestScheme(t)).WithObjects(st, pod).Build()
+	cfg := &protoOperator.Config{Deployment: "prod", Tenants: []string{"acme"}, TenantIds: map[string]string{"acme": "a1b2c3d4"}}
+	r := &Reconciler{client: cl, cfg: cfg, log: zap.NewNop()}
+
+	if err := r.replaceStuckOldRevisionPodsIn(context.Background(), cfg); err != nil {
+		t.Fatalf("replacing stuck pods: %v", err)
+	}
+	var pods corev1.PodList
+	if err := cl.List(context.Background(), &pods, &client.ListOptions{Namespace: tenantNs}); err != nil {
+		t.Fatalf("listing pods: %v", err)
+	}
+	if len(pods.Items) != 0 {
+		t.Fatalf("pods left in %s = %d, want stratum-acme-0 deleted", tenantNs, len(pods.Items))
+	}
+}
+
 // One pod per StatefulSet per reconcile: the StatefulSet controller recreates
 // it on the update revision, and OrderedReady gates the rest behind it.
 func TestReplaceStuckOldRevisionPodsDeletesOnePodPerCall(t *testing.T) {

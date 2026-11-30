@@ -121,7 +121,8 @@ type Reconciler struct {
 	generator      *helm.Generator
 	client         client.Client
 	// apiReader reads straight from the API server, for the one cluster-scoped
-	// object read here (a PVC's StorageClass). The manager's cache is confined
+	// object read here (a PVC's StorageClass) and for the tenant namespaces
+	// (kept claims, stuck Stratum pods, #61). The manager's cache is confined
 	// to the operator's namespaces and a deployment's operator holds no
 	// cluster-wide rights: a cached Get of a StorageClass starts an informer
 	// that can never list, and waits on it for good. Nil in tests that read
@@ -370,7 +371,7 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 		r.log.Warn("failed to prune stale deployments", zap.Error(err))
 	}
 
-	if err := r.replaceStuckOldRevisionPods(ctx, r.namespace()); err != nil {
+	if err := r.replaceStuckOldRevisionPodsIn(ctx, chartCfg); err != nil {
 		r.log.Warn("failed to replace pods stuck on an old statefulset revision", zap.Error(err))
 	}
 
@@ -1154,24 +1155,48 @@ var stuckWaitingReasons = map[string]bool{
 	"CreateContainerConfigError": true,
 }
 
-// replaceStuckOldRevisionPods deletes a pod stuck on an old StatefulSet
+// replaceStuckOldRevisionPodsIn runs replaceStuckOldRevisionPods over every
+// namespace cfg's chart runs StatefulSets in: the platform namespace and each
+// tenant's, where a tenant's Stratum runs (#61). One namespace failing does
+// not keep the others from being serviced.
+func (r *Reconciler) replaceStuckOldRevisionPodsIn(ctx context.Context, cfg *protoOperator.Config) error {
+	var errs []error
+	for _, ns := range claimNamespaces(cfg) {
+		if err := r.replaceStuckOldRevisionPods(ctx, ns); err != nil {
+			errs = append(errs, fmt.Errorf("namespace %s: %w", ns, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// replaceStuckOldRevisionPods deletes a pod in ns stuck on an old StatefulSet
 // revision so the StatefulSet controller recreates it from the current one.
 //
-// This is Kubernetes' "forced rollback" gap (defect #15): under OrderedReady
-// pod management and the RollingUpdate strategy, a StatefulSet never replaces
-// a pod that is crash-looping on an old revision, so a fixed template is never
-// rolled out past it. Only an unready pod off the update revision with a
-// container stuck in one of stuckWaitingReasons is deleted, at most one per
-// StatefulSet per reconcile; OrderedReady keeps protecting the rest.
+// This is Kubernetes' "forced rollback" gap (defect #15): under the
+// RollingUpdate strategy, a StatefulSet never replaces a pod that is
+// crash-looping on an old revision, so a fixed template is never rolled out
+// past it. OrderedReady sets are stuck behind it, and so is a Parallel set
+// whose maxUnavailable that pod already uses up (a tenant's one-member
+// Stratum, #61). Only an unready pod off the update revision with a container
+// stuck in one of stuckWaitingReasons is deleted, at most one per StatefulSet
+// per reconcile; the update strategy keeps protecting the rest. The
+// StatefulSets are the release's: Helm annotates them with the release's
+// namespace, the platform's, wherever they run.
 func (r *Reconciler) replaceStuckOldRevisionPods(ctx context.Context, ns string) error {
+	// The manager's cache holds the operator's namespaces only, not a
+	// tenant's: read the API server, as reportKeptClaims does.
+	reader := r.apiReader
+	if reader == nil {
+		reader = r.client
+	}
 	var stList appsv1.StatefulSetList
-	if err := r.client.List(ctx, &stList, &client.ListOptions{Namespace: ns}); err != nil {
+	if err := reader.List(ctx, &stList, &client.ListOptions{Namespace: ns}); err != nil {
 		return fmt.Errorf("listing statefulsets: %w", err)
 	}
 
 	for i := range stList.Items {
 		st := &stList.Items[i]
-		if st.Annotations[helmReleaseNameAnnotation] != releaseName || st.Annotations[helmReleaseNamespaceAnnotation] != ns {
+		if st.Annotations[helmReleaseNameAnnotation] != releaseName || st.Annotations[helmReleaseNamespaceAnnotation] != r.namespace() {
 			continue
 		}
 		updateRevision := st.Status.UpdateRevision
@@ -1184,7 +1209,7 @@ func (r *Reconciler) replaceStuckOldRevisionPods(ctx context.Context, ns string)
 		}
 
 		var pods corev1.PodList
-		if err := r.client.List(ctx, &pods, &client.ListOptions{Namespace: ns, LabelSelector: selector}); err != nil {
+		if err := reader.List(ctx, &pods, &client.ListOptions{Namespace: ns, LabelSelector: selector}); err != nil {
 			return fmt.Errorf("listing pods of statefulset %s: %w", st.Name, err)
 		}
 		for j := range pods.Items {

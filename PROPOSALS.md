@@ -136,8 +136,11 @@ the looper then marks it `promoted` or `declined` here with the date.
   its reconciler counts none: `topology.gateway_nodes` must be set (generate refuses 0), and pool placement and the
   PodDisruptionBudgets that come with it are off. Either the cluster pipeline publishes the pool facts into the deployment
   namespace (a ConfigMap), or pools become operator.yaml settings.
-- **Watch tenant namespaces too** (2026-11-02, #3): the reconciler's cache and `replaceStuckOldRevisionPods` cover only the
-  platform namespace; a tenant instance stuck on an old revision in its tenant namespace is not replaced.
+- **Watch tenant namespaces too** (2026-11-02, #3; narrowed 2026-11-30, #61): the reconciler's cache covers only the
+  platform namespace. `replaceStuckOldRevisionPods` now reads each tenant namespace through the API reader (#61: the
+  tenants' Stratum pods crash-looped on the bootstrap from before v0.3.3 and were never replaced), as `reportKeptClaims`
+  does, but `reconcileImmutableStatefulSetFields` still lists the platform namespace's StatefulSets alone: a chart change
+  to a forbidden field of a tenant's Stratum (its `serviceName`, its selector) fails the whole `helm upgrade` there.
 - **Retire the per-service `serviceConfig` delivery** (2026-11-04, #21; it replaces the 2026-11-02 placeholder proposal
   from #3): letsencrypt was its only user and retired with the in-deployment ACME path (tacplus-dev/roadmap
   decisions/certificates-by-pipeline-2026-11-03.md). `serviceSpec.HasServiceConfig` (pkg/helm/generator.go) is set by no
