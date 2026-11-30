@@ -98,6 +98,50 @@ func TestEveryPodAdvertisesItsClusterFQDN(t *testing.T) {
 	}
 }
 
+// The Rust chassis (tacplus 2.6) reads no SERVICE_ADVERTISE_HOST: its health
+// advertises $HOSTNAME when its listen_address is a wildcard, and it binds that
+// address, so an FQDN cannot go there. redo advertised its bare redo-0, which
+// no tenant namespace resolves: every tenant Stratum failed to reach redo
+// (seatrials deploy Z, #61). So a Rust service's HOSTNAME is the same FQDN.
+// kernel, stratum, eventbus and blobstore read HOSTNAME as their pod name, to
+// find themselves among their peers: theirs stays the kubelet's.
+func TestRustChassisPodsAdvertiseTheirClusterFQDNThroughHOSTNAME(t *testing.T) {
+	rust := map[string]bool{"redo": true, "gateway": true, "oauth": true, "messaging": true, "mailbox": true}
+	readsPodName := map[string]bool{"kernel": true, "stratum": true, "eventbus": true, "blobstore": true}
+	cfg := deploymentConfig("prod")
+	cfg.Topology.MessagingNodes, cfg.Topology.MailboxNodes = 1, 1
+	cfg.OptionalServices.Messaging, cfg.OptionalServices.Mailbox = true, true
+	seen := map[string]bool{}
+	for _, p := range renderedPods(t, renderedObjects(t, generateDeployment(t, cfg))) {
+		env := map[string]string{}
+		for _, e := range p.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		hostname, set := env["HOSTNAME"]
+		// A Deployment is one per replica, <service><i>.
+		svc := p.Name
+		if p.Kind == "Deployment" {
+			svc = strings.TrimRight(svc, "0123456789")
+		}
+		switch {
+		case rust[svc]:
+			seen[svc] = true
+			if !set || hostname != env["SERVICE_ADVERTISE_HOST"] {
+				t.Errorf("%s %s/%s HOSTNAME = %q (set %v), want its SERVICE_ADVERTISE_HOST %q", p.Kind, p.Namespace, p.Name, hostname, set, env["SERVICE_ADVERTISE_HOST"])
+			}
+		case readsPodName[svc] || strings.HasPrefix(svc, "stratum-"):
+			if set {
+				t.Errorf("%s %s/%s sets HOSTNAME %q: it reads HOSTNAME as its pod name", p.Kind, p.Namespace, p.Name, hostname)
+			}
+		}
+	}
+	for name := range rust {
+		if !seen[name] {
+			t.Errorf("%s not rendered", name)
+		}
+	}
+}
+
 func decodeService(t *testing.T, o renderedObject) corev1.Service {
 	t.Helper()
 	var s corev1.Service
