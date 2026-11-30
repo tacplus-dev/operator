@@ -27,14 +27,15 @@ the looper then marks it `promoted` or `declined` here with the date.
   `pkg/templates/{rust,java}/types/service_manager*`). Stratum, the one Java service the operator renders that is dialled
   by its health, is covered without it: the Java chassis advertises its bootstrap's `listen_address.host` when it is not
   0.0.0.0, so each member gets a bootstrap of its own naming its FQDN (#61, deploy V: before it every tenant Stratum died
-  of `got: stratum-alpha-0`). The Rust services the operator renders (redo, gateway, oauth, messaging, mailbox) are
+  of `got: stratum-alpha-0`). eventbus, Java too, is covered the same way: a bootstrap per replica, `eventbus<i>`,
+  naming its own Service in full (#61, deploy AB: every tenantecho dialled the bare `eventbus0:8443`). The Rust services the operator renders (redo, gateway, oauth, messaging, mailbox) are
   covered by `HOSTNAME` set to the same FQDN (`AdvertisesHostname`; #61, deploy Z: every tenant Stratum failed to reach
   redo at its bare `redo-0:8443`); the Rust chassis binds its `listen_address`, so an FQDN cannot go there. Not covered:
   an app or tenant service on the Rust chassis, whose language the operator does not know (llmproxy is one). How the
   chassis should learn its host is a decision, not a bug to file: the uni-config decision (operator#17, tacplus#262) has
   no per-pod env var carry configuration, which says a bootstrap field (an advertise address apart from the bind
-  address) rather than this variable. Once every chassis reads one, the per-member Stratum bootstraps and
-  `AdvertisesHostname` can go.
+  address) rather than this variable. Once every chassis reads one, the per-member Stratum and per-replica eventbus
+  bootstraps and `AdvertisesHostname` can go.
 - **Keep eventbus's volumes when it scales down, as a StatefulSet's are** (2026-11-28, #54): eventbus is rendered as
   one Deployment per replica with a chart-templated PVC, `eventbus<i>-data`, so `eventbus_nodes` going down makes
   Helm delete the claims past the new count with their data, while a StatefulSet's claims are kept and named in the
