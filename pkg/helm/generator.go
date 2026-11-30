@@ -660,6 +660,11 @@ type serviceSpec struct {
 	// LongStartup gives the workload schematic.startupProbeStratum's longer
 	// startup budget instead of the shared one. Set on each tenant's Stratum.
 	LongStartup bool
+	// AdvertisesHostname marks a service on tacplus's Rust chassis, whose
+	// health advertises $HOSTNAME, not SERVICE_ADVERTISE_HOST: the chart sets
+	// its HOSTNAME to the same FQDN (advertiseHostEnvLine). Never on a service
+	// that reads HOSTNAME as its pod name (kernel, stratum, eventbus, blobstore).
+	AdvertisesHostname bool
 	// Resource limits/requests. Every service should have these set —
 	// without them, runtimes (JVM, Go, Rust async runtimes) make assumptions
 	// based on host RAM that don't hold inside a container, and you end up
@@ -896,8 +901,18 @@ func imagePullSecretsLines(svc serviceSpec) string {
 // an FQDN, which a pod's hostname is not: every tenant service crash-looped at
 // its first health publish (#61). host is the cluster FQDN the pod is reached
 // at, the form every endpoint the operator writes takes.
-func advertiseHostEnvLine(host string) string {
-	return fmt.Sprintf("        - name: SERVICE_ADVERTISE_HOST\n          value: %s\n", host)
+//
+// A service on tacplus's Rust chassis (AdvertisesHostname) reads no
+// SERVICE_ADVERTISE_HOST: its health advertises $HOSTNAME, and it binds its
+// listen_address, so the FQDN cannot go there. Its HOSTNAME is the same host:
+// redo advertised its bare redo-0, which no tenant namespace resolves, and
+// every tenant Stratum failed to reach it (seatrials deploy Z, #61).
+func advertiseHostEnvLine(svc serviceSpec, host string) string {
+	line := fmt.Sprintf("        - name: SERVICE_ADVERTISE_HOST\n          value: %s\n", host)
+	if svc.AdvertisesHostname {
+		line += fmt.Sprintf("        - name: HOSTNAME\n          value: %s\n", host)
+	}
+	return line
 }
 
 // configSelectResources are the StatefulSet init container's requests and
@@ -1224,7 +1239,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			// 8x what it used and, with three fleets' worth of 250m Java pods,
 			// left the 2-vCPU nodes at 99% requested while 6% busy.
 			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "100m", JavaHeap: "1g", JavaHeapMin: "128m"}),
-		withKernelServiceAuth(serviceSpec{Name: "gateway", Replicas: topo.GatewayNodes, Image: g.imageRef(cfg, "gateway"), HasGRPC: true, ListenPort: 8443, ConfigHasKeyMaterial: true,
+		withKernelServiceAuth(serviceSpec{Name: "gateway", Replicas: topo.GatewayNodes, Image: g.imageRef(cfg, "gateway"), HasGRPC: true, ListenPort: 8443, ConfigHasKeyMaterial: true, AdvertisesHostname: true,
 			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "100m"}),
 		withKernelServiceAuth(serviceSpec{Name: "opa", Replicas: topo.OpaNodes, Image: g.imageRef(cfg, "opa"), HasGRPC: true, ListenPort: 8443,
 			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m"}),
@@ -1276,14 +1291,14 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// they grow with the tenants' data, not with time.
 	svcs = append(svcs, withKernelServiceAuth(serviceSpec{
 		Name: redoServiceName, Replicas: 1, Image: g.imageRef(cfg, redoServiceName),
-		HasGRPC: true, ListenPort: 8443, IsStatefulSet: true,
+		HasGRPC: true, ListenPort: 8443, IsStatefulSet: true, AdvertisesHostname: true,
 		HasPVC: true, Storage: "10Gi", StorageClass: cfg.GetRedoStorageClass(), DataMountPath: RedoDataDir,
 		// Measured nowhere yet: sized like the other small Go services.
 		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: "400MiB",
 	}))
 
 	// OAuth (OAuth2/OIDC broker) — always enabled.
-	svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "oauth", Replicas: topo.OauthNodes, Image: g.imageRef(cfg, "oauth"), HasGRPC: true, ListenPort: 8443,
+	svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "oauth", Replicas: topo.OauthNodes, Image: g.imageRef(cfg, "oauth"), HasGRPC: true, ListenPort: 8443, AdvertisesHostname: true,
 		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m",
 		// Sign in with Apple's .p8 key: oauth.Secrets.apple_signin_key_p8, which
 		// tacplus's generated SecretsFromEnvVar reads from this variable.
@@ -1305,14 +1320,14 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// arranged by the generated ServiceManager, so like echo it needs nothing
 	// beyond the standard kernel service auth.
 	if opt.GetMessaging() && topo.GetMessagingNodes() > 0 {
-		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "messaging", Replicas: topo.MessagingNodes, Image: g.imageRef(cfg, "messaging"), HasGRPC: true, ListenPort: 8443,
+		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "messaging", Replicas: topo.MessagingNodes, Image: g.imageRef(cfg, "messaging"), HasGRPC: true, ListenPort: 8443, AdvertisesHostname: true,
 			MemRequest: "64Mi", MemLimit: "256Mi", CpuRequest: "25m"}))
 	}
 
 	// Mailbox — pull delivery over messaging's deliveries. Disabled by default,
 	// same shape as messaging.
 	if opt.GetMailbox() && topo.GetMailboxNodes() > 0 {
-		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "mailbox", Replicas: topo.MailboxNodes, Image: g.imageRef(cfg, "mailbox"), HasGRPC: true, ListenPort: 8443,
+		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "mailbox", Replicas: topo.MailboxNodes, Image: g.imageRef(cfg, "mailbox"), HasGRPC: true, ListenPort: 8443, AdvertisesHostname: true,
 			MemRequest: "64Mi", MemLimit: "256Mi", CpuRequest: "25m",
 			// The crew-mail service account's JSON key:
 			// mailbox.Secrets.gmail_service_account_json, which tacplus's generated
@@ -2509,7 +2524,7 @@ spec:
 `, svc.Name, valuesRef(svc.Name, "image"), bootstrapEnv))
 		// A member's name under the headless Service; $(POD_NAME) expands
 		// because it is declared just above.
-		ssBuf.WriteString(advertiseHostEnvLine(deployment.ServiceHost("$(POD_NAME)."+svc.Name, ns)))
+		ssBuf.WriteString(advertiseHostEnvLine(svc, deployment.ServiceHost("$(POD_NAME)."+svc.Name, ns)))
 		if jo := javaOptsEnv(svc); jo != "" {
 			ssBuf.WriteString(jo)
 		}
@@ -2653,7 +2668,7 @@ spec:
 `, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, archTolerationLines()+nodePoolLines(svc)+spreadAcrossNodesLines(svc), pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
 			// The replica's own ClusterIP Service (addService), which reaches
 			// this pod alone.
-			deployBuf.WriteString(advertiseHostEnvLine(deployment.ServiceHost(name, ns)))
+			deployBuf.WriteString(advertiseHostEnvLine(svc, deployment.ServiceHost(name, ns)))
 			if jo := javaOptsEnv(svc); jo != "" {
 				deployBuf.WriteString(jo)
 			}
