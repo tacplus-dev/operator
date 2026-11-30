@@ -363,7 +363,7 @@ func TestBundleServiceValuesCarriesNonEmptyKernelAndServiceConfigs(t *testing.T)
 	}
 
 	// Per-service configs must be present and non-empty.
-	for _, svc := range []string{"gateway", "eventbus", "oauth", "opa"} {
+	for _, svc := range []string{"gateway", "eventbus0", "oauth", "opa"} {
 		entry, ok := vals[svc].(map[string]interface{})
 		if !ok {
 			t.Fatalf("BundleServiceValues missing %s: keys = %v", svc, valKeys(vals))
@@ -931,7 +931,7 @@ func TestBuildConfigOutputWritesAppServiceConfigsAndPrunesRetiredOnes(t *testing
 		t.Errorf("a non-YAML file was removed: %v", err)
 	}
 	// Guard: pruning must not eat the live topology's own configs.
-	for _, want := range []string{"ca.pem", "bootstrap0.yaml", "gateway.yaml", "eventbus.yaml"} {
+	for _, want := range []string{"ca.pem", "bootstrap0.yaml", "gateway.yaml", "eventbus0.yaml"} {
 		if _, err := os.Stat(filepath.Join(configsDir, want)); err != nil {
 			t.Errorf("pruning removed a live config %s: %v", want, err)
 		}

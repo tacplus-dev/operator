@@ -70,7 +70,7 @@ func assertOneTrustDomain(t *testing.T, dc *DeployConfigs, want string) {
 			configs[name] = s
 		}
 	}
-	for _, svc := range []string{"gateway", "eventbus", "oauth", "opa"} {
+	for _, svc := range []string{"gateway", "eventbus0", "oauth", "opa"} {
 		if !strings.Contains(configs[svc], "spiffe_trust_domain: "+want) {
 			t.Errorf("%s config lacks spiffe_trust_domain: %s:\n%s", svc, want, configs[svc])
 		}

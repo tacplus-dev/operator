@@ -81,7 +81,7 @@ func TestGeneratedOutputSatisfiesConsumerProtos(t *testing.T) {
 	// just whichever ones happen to be non-nil.
 	want := []string{
 		"bootstrap0", "bootstrap1", "bootstrap2", "echo",
-		"gateway", "eventbus", "oauth", "opa", "stratum-people0", "redo",
+		"gateway", "eventbus0", "oauth", "opa", "stratum-people0", "redo",
 		"tasks",
 	}
 	got := map[string]bool{}
@@ -202,7 +202,7 @@ func TestEveryDeployArtifactIsClassified(t *testing.T) {
 		"EchoConfig":     true, "MessagingConfig": true, "MailboxConfig": true,
 		"PersonalauthConfig": true,
 		"AppConfigs":         true, "GatewayConfig": true,
-		"EventbusConfig": true, "OauthConfig": true, "OpaConfig": true,
+		"EventbusConfigs": true, "OauthConfig": true, "OpaConfig": true,
 		"StratumConfigs":          true,
 		"RedoConfig":              true,
 		"BlobstoreConfig":         true,

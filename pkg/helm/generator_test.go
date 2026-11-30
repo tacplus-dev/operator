@@ -293,6 +293,40 @@ func TestSingleNodeKernelValuesAndTemplates(t *testing.T) {
 	}
 }
 
+// TestEventbusReadsOneConfigPerReplica pins that each eventbus Deployment
+// reads a config of its own, eventbus<i>: its Java chassis advertises its
+// bootstrap's listen_address.host, and its hostname (the bare eventbus0) when
+// that is 0.0.0.0, which no tenant namespace resolves (#61, seatrials deploy
+// AB: every tenantecho dialled eventbus0:8443). The Deployment's checksum
+// hashes the same key, or a changed host would not roll the pod.
+func TestEventbusReadsOneConfigPerReplica(t *testing.T) {
+	charts := generateTestChart(t, &protoOperator.Config{
+		Namespace: "schematic",
+		Topology: &protoOperator.Topology{
+			KernelNodes:   1,
+			EventbusNodes: 2,
+		},
+	})
+
+	deploy := chartFile(t, charts, "templates/eventbus/deployment.yaml")
+	values := chartFile(t, charts, "values.yaml")
+	for i := range 2 {
+		cm := chartFile(t, charts, fmt.Sprintf("templates/eventbus/configmap-%d.yaml", i))
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values "eventbus%d" "config"`, i)) {
+			t.Errorf("eventbus configmap-%d must reference the eventbus%d config value\n--- configmap ---\n%s", i, i, cm)
+		}
+		if !strings.Contains(deploy, fmt.Sprintf(`checksum/config: {{ index .Values "eventbus%d" "config" | sha256sum | quote }}`, i)) {
+			t.Errorf("eventbus%d's checksum/config must hash eventbus%d's config\n--- deployment ---\n%s", i, i, deploy)
+		}
+		if !strings.Contains(values, fmt.Sprintf("\neventbus%d:\n  config: \"\"\n", i)) {
+			t.Errorf("values.yaml has no eventbus%d config placeholder\n--- values.yaml ---\n%s", i, values)
+		}
+	}
+	if strings.Contains(deploy, `index .Values "eventbus" "config"`) {
+		t.Errorf("an eventbus Deployment still hashes the shared eventbus config\n--- deployment ---\n%s", deploy)
+	}
+}
+
 // TestTenantStratumReadsOneConfigPerMember pins that a tenant's Stratum, a
 // multi-replica StatefulSet, reads one config per member, stratum-<tenant><i>,
 // as kernel does: each member's bootstrap names the host it advertises (#61:

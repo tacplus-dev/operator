@@ -177,6 +177,34 @@ func TestStratumBootstrapAdvertisesItsMember(t *testing.T) {
 	}
 }
 
+// eventbus is Java too: with the shared bootstrap's 0.0.0.0 it advertised its
+// pod's hostname, eventbus0, which resolves in the platform namespace alone,
+// and every tenant's tenantecho failed to reach it (seatrials deploy AB, #61).
+// Each replica's bootstrap names its own ClusterIP Service in full.
+func TestEventbusBootstrapAdvertisesItsReplica(t *testing.T) {
+	cfg := deploymentFixtureConfig()
+	cfg.Topology.EventbusNodes = 2
+	configs := configValuesIn(t, writeDeploymentFixture(t, cfg))
+	for key, host := range map[string]string{
+		"eventbus0": "eventbus0.tac-prod.svc.cluster.local",
+		"eventbus1": "eventbus1.tac-prod.svc.cluster.local",
+	} {
+		var fields map[string]any
+		if err := yaml.Unmarshal([]byte(configs[key]), &fields); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"host": host, "port": 8443}
+		if got := fields["listen_address"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s listen_address = %v, want %v", key, got, want)
+		}
+	}
+	for _, key := range []string{"eventbus", "eventbus2"} {
+		if _, ok := configs[key]; ok {
+			t.Errorf("a %s bootstrap is rendered", key)
+		}
+	}
+}
+
 // Option B (Jody, 2026-11-03; kernel#34): each tenant's Stratum seed members
 // are state the operator derives, delivered through kernel's bootstrap
 // tenants, which kernel writes into the tenant's TenantConfig.stratum at every

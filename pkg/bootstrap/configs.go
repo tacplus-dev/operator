@@ -41,8 +41,10 @@ func writeConfigOutput(cfgDir string, dc *DeployConfigs) error {
 
 	t := dc.Cfg.Topology
 	serviceFiles := map[string][]byte{
-		"gateway":  dc.GatewayConfig,
-		"eventbus": dc.EventbusConfig,
+		"gateway": dc.GatewayConfig,
+	}
+	for name, data := range dc.EventbusConfigs {
+		serviceFiles[name] = data
 	}
 	if len(dc.OpaConfig) > 0 && t.OpaNodes > 0 {
 		serviceFiles["opa"] = dc.OpaConfig

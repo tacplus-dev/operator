@@ -85,7 +85,6 @@ func deployArtifacts(dc *DeployConfigs) []generatedArtifact {
 		{"mailbox", dc.MailboxConfig},
 		{"personalauth", dc.PersonalauthConfig},
 		{"gateway", dc.GatewayConfig},
-		{"eventbus", dc.EventbusConfig},
 		{"oauth", dc.OauthConfig},
 		{"opa", dc.OpaConfig},
 		{redoInstanceName, dc.RedoConfig},
@@ -99,13 +98,15 @@ func deployArtifacts(dc *DeployConfigs) []generatedArtifact {
 		out = append(out, generatedArtifact{s.name, "grpcconfig.Config", s.data, validateServiceBootstrap})
 	}
 
-	stratumNames := make([]string, 0, len(dc.StratumConfigs))
-	for name := range dc.StratumConfigs {
-		stratumNames = append(stratumNames, name)
-	}
-	sort.Strings(stratumNames)
-	for _, name := range stratumNames {
-		out = append(out, generatedArtifact{name, "grpcconfig.Config", dc.StratumConfigs[name], validateServiceBootstrap})
+	for _, configs := range []map[string][]byte{dc.EventbusConfigs, dc.StratumConfigs} {
+		names := make([]string, 0, len(configs))
+		for name := range configs {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			out = append(out, generatedArtifact{name, "grpcconfig.Config", configs[name], validateServiceBootstrap})
+		}
 	}
 
 	appNames := make([]string, 0, len(dc.AppConfigs))
