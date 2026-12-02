@@ -32,6 +32,8 @@ gates: generate
   upstream="$(git grep -n -I -i -E 'sea[b]eam|sona[r]|scott[y]' -- . ':!PROVENANCE.md' ':!decisions' ':!ROADMAP.md' ':!HISTORY.md' ':!STATE.md' ':!PROPOSALS.md' ':!QUESTIONS.md' || true)"; test -z "$upstream" || { echo "upstream references:" >&2; echo "$upstream" >&2; exit 1; }
   # The release images run as the fixed non-root UID/GID of their distroless nonroot base, said explicitly (#26).
   for f in Dockerfile Dockerfile.multiarch; do user="$(grep -E '^USER ' "$f" | tail -n1 | awk '{print $2}' || true)"; test "$user" = "65532:65532" || { echo "$f: the last USER must be 65532:65532, not '${user:-root}'" >&2; exit 1; }; done
+  # The release's image tags, notes and Latest flag (.github/workflows/release.yml).
+  scripts/release_test.sh
   test -z "$(gofmt -l $(git ls-files '*.go'))"
   go vet ./...
   go build ./...

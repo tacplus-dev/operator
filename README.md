@@ -35,3 +35,41 @@ again. redo's claim is `data-redo-0` in the platform namespace, `tac-<deployment
 what their disks cost while unused, and a component scaled back up binds them again with whatever they hold: right for
 a restart, wrong after a version or key change. Run the command before scaling back up when the data must not come
 back, and once the component is gone for good.
+
+## Releasing
+
+The operator is released by version, `vMAJOR.MINOR.PATCH`, so fleets pin it by release line
+(tacplus-dev/tacplus#180). It stays on `0.x` until SeaBeam's launch, when `1.0.0` is cut; on `0.x` a
+minor may break, a patch never does. A fix is a patch, a feature a minor; both are tagged on green main,
+and a patch to an older, supported line on its `release/MAJOR.MINOR` branch (`release-lines.yaml` lists
+the retired ones). A tag is never moved or deleted.
+
+To cut a release, push an annotated tag on a green commit:
+
+```sh
+git tag -a v0.4.0 -m "operator 0.4.0: <what it brings>"
+git push origin v0.4.0
+```
+
+The tag runs `.github/workflows/release.yml`: `just gates` on the tag, in the build image its
+`tacplus.lock` pins (`scripts/release-build.sh`); the binaries, stamped with the version; the image
+`ghcr.io/tacplus-dev/operator:0.4.0` from `Dockerfile.multiarch`, labelled with its version and commit
+(`scripts/release-image.sh`); and the line tag `0.4`, which moves only to the line's highest patch, never
+backwards nor on another line's release (`scripts/release-tags.sh`). Then the GitHub release, with the
+commits since the previous release as its notes (`scripts/release-notes.sh`) and the
+`schematic-operator-linux-<arch>` binaries `schematic-operator upgrade` downloads; a patch on an older line
+is never marked Latest (`scripts/release-latest.sh`). The image is linux/arm64; amd64 is off by default,
+as in the fleets, and `ARCHS: amd64 arm64` in the workflow builds both. `scripts/release_test.sh`, part
+of `just gates`, tests the tags, the notes and the Latest flag.
+
+The workflow can also be run by hand (Actions, release, Run workflow) with a version:
+
+- without `publish`, a dry run: it builds the tag, or main tagged locally as that version, and prints the
+  image tags and notes that release would get, publishing nothing;
+- with `publish`, it releases an existing tag that has no release yet, as its tag push would have, with the
+  scripts of the workflow's commit: for a tag cut before the workflow existed. The tag's own justfile and
+  lock run its gates, so a tag whose gates no longer pass (the retired 0.1 line's, #59) cannot be
+  published.
+
+The package must be public, so pulls need no credential: the first release's last step fails, naming it,
+until an org owner makes it public once (the package's settings, Change visibility).
