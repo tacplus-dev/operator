@@ -11,7 +11,6 @@ import (
 	sm "github.com/tacplus-dev/operator/tacplus/s2sm"
 	"github.com/tacplus-dev/operator/tacplus/s2sm/state/services/config_state"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
-	grpcconfig_pb "github.com/tacplus-dev/operator/tacplus/types/sys/grpcconfig"
 )
 
 // kernelConfigState is the operator's read of kernel's tenant records: the
@@ -44,10 +43,13 @@ func (k *kernelConfigState) Proto() *protoKernel.ConfigState {
 // follows it because New() leaves the health handle NOT_SERVING and only Run()
 // flips it — and the operator does not call Run(): it serves no gRPC of its own
 // here, it only needs the kernel identity and the state client that come with it.
-func startKernelConfigState(cfgDir string, log *zap.Logger) *kernelConfigState {
+//
+// bootstrapPath is where sm.New() reads the bootstrap config:
+// grpcconfig_pb.BootstrapConfigPath in the operator, a temp path in tests.
+func startKernelConfigState(cfgDir, bootstrapPath string, log *zap.Logger) *kernelConfigState {
 	k := &kernelConfigState{}
 	go func() {
-		if err := writeOperatorBootstrapConfig(cfgDir); err != nil {
+		if err := writeOperatorBootstrapConfig(cfgDir, bootstrapPath); err != nil {
 			log.Warn("operator kernel identity unavailable: writing bootstrap config; kernel tenant records will not be deployed",
 				zap.Error(err))
 			return
@@ -68,15 +70,17 @@ func startKernelConfigState(cfgDir string, log *zap.Logger) *kernelConfigState {
 }
 
 // writeOperatorBootstrapConfig generates the operator's own chassis bootstrap
-// config and points BOOTSTRAP_CONFIG at it, which is how grpcconfig.LoadConfig
-// (and therefore sm.New) finds it.
+// config and writes it at path. grpcconfig.LoadConfig (and therefore sm.New)
+// reads it from the fixed grpcconfig_pb.BootstrapConfigPath: since tacplus 2.8
+// no environment variable moves it (tacplus#262), so the operator writes it
+// there, on the emptyDir its chart mounts at /etc/tacplus (#75).
 //
 // The operator generates this for itself because nothing else can: it is the
 // component that generates every other service's bootstrap config, from the
-// PKI and topology in its own config directory. The file is written to a temp
-// dir rather than cfgDir so it is never picked up by the config bundle; it
-// holds trusted CAs and endpoints only, no key material.
-func writeOperatorBootstrapConfig(cfgDir string) error {
+// PKI and topology in its own config directory. The file is written outside
+// cfgDir so it is never picked up by the config bundle; it holds trusted CAs
+// and endpoints only, no key material.
+func writeOperatorBootstrapConfig(cfgDir, path string) error {
 	dc, err := BuildDeployConfigs(cfgDir)
 	if err != nil {
 		return fmt.Errorf("building deploy configs: %w", err)
@@ -85,13 +89,11 @@ func writeOperatorBootstrapConfig(cfgDir string) error {
 		return fmt.Errorf("no operator bootstrap config was generated")
 	}
 
-	dir, err := os.MkdirTemp("", "operator-bootstrap")
-	if err != nil {
-		return fmt.Errorf("creating temp dir: %w", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
-	path := filepath.Join(dir, "bootstrap.yaml")
 	if err := os.WriteFile(path, dc.OperatorBootstrapConfig, 0600); err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
-	return os.Setenv(grpcconfig_pb.BootstrapConfigEnv, path)
+	return nil
 }

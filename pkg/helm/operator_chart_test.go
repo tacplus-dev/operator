@@ -247,7 +247,9 @@ func TestOperatorChartHardensThePod(t *testing.T) {
 			for _, m := range op.VolumeMounts {
 				mounts[m.MountPath] = m
 			}
-			for _, path := range []string{"/config", "/tmp"} {
+			// /etc/tacplus: the operator writes its own chassis bootstrap at
+			// tacplus 2.8's fixed path, /etc/tacplus/bootstrap.yaml (#75).
+			for _, path := range []string{"/config", "/tmp", "/etc/tacplus"} {
 				m, ok := mounts[path]
 				if !ok || !emptyDirs[m.Name] || m.SubPath != "" || m.ReadOnly {
 					t.Errorf("operator container: %s is not a writable emptyDir mount: %+v", path, m)
