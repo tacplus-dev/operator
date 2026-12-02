@@ -4,6 +4,13 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **Bring a declared tenant's `oauth.yaml` into kernel's oauth slice** (2026-12-02, #7, ported from SeaBeam's
+  `tenant apply`, 0a4a582d, which this repository does not take): `approve-tenant` moves a tenant's request to
+  `tenants/<name>/oauth.yaml`, and the operator reads it only for the OPA routing rules (`LoadTenantIdps`). Nothing
+  writes it into kernel's `TenantConfig` oauth slice, which `TenantAdmin.UpdateTenantConfig` sets with a root
+  credential. In tacplus-dev those client steps (root credential, tenant create, delete, cred) are the deployment's
+  client's (fleet-seatrials' `seatrials`, fleet-seatrials#77), not the operator library's, which makes no kernel call
+  but the ConfigState read. A `tenant apply` there (or a generic one in tacplus) is a feature, awaiting design and Jody.
 - **Pin a release line's registry and dependency contracts, as its toolchain is** (2026-11-29, #59,
   tacplus-dev/tacplus#1036): `just gates` runs `tacplus build --tag latest`. That reads every dependency's contract,
   and the registry the operator embeds, as they are today. A line therefore breaks overnight when another repository
@@ -105,7 +112,8 @@ the looper then marks it `promoted` or `declined` here with the date.
   delegate of an instance it does not deploy. Nothing runs as that account any more, so it is a /system identity
   nobody uses. #57 adds one more: a kernel.yaml written since #2 keeps restore's `redo` delegate (`/tenants/restore`,
   service account `redo-restore`) beside the new `/system` one. Pruning the delegates of retired instances (these,
-  kmaker's before them) would end the class.
+  kmaker's before them) would end the class. #7 removes one by name, personalauth's, for the device broker grant it
+  held (`retiredDelegates`); a general prune would make that list unnecessary.
 - **A tenant's Stratum member count from its own config** (2026-11-28, #2): `topology.stratum_members` is
   deployment-wide because a tenant's configuration is not the deployment's (Jody, 2026-11-03). Once tenant uni-configs
   exist (the huddle is open), each tenant's count comes from there and is uplifted into state, as its seeds are.

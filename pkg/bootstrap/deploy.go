@@ -25,13 +25,12 @@ import (
 
 // DeployConfigs holds all generated per-service configurations.
 type DeployConfigs struct {
-	CACertPEM          []byte
-	BootstrapNames     []string
-	BootstrapYAMLs     [][]byte
-	EchoConfig         []byte
-	MessagingConfig    []byte
-	MailboxConfig      []byte
-	PersonalauthConfig []byte
+	CACertPEM       []byte
+	BootstrapNames  []string
+	BootstrapYAMLs  [][]byte
+	EchoConfig      []byte
+	MessagingConfig []byte
+	MailboxConfig   []byte
 	// AppConfigs holds bootstrap YAML for the application's own services, keyed
 	// by service name. Platform services each have a named field above because
 	// the platform's service set is fixed; an app's is not known until its
@@ -270,13 +269,6 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	}
 
 	mailboxConfigYAML, err := buildSvc("mailbox", nil)
-	if err != nil {
-		return nil, err
-	}
-
-	// personalauth takes the plain shape too: its only dependency is kernel,
-	// reached s2s through the generated ServiceManager.
-	personalauthConfigYAML, err := buildSvc("personalauth", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +557,6 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		EchoConfig:              echoConfigYAML,
 		MessagingConfig:         messagingConfigYAML,
 		MailboxConfig:           mailboxConfigYAML,
-		PersonalauthConfig:      personalauthConfigYAML,
 		AppConfigs:              appConfigs,
 		GatewayConfig:           gatewayConfigYAML,
 		EventbusConfigs:         eventbusConfigs,
@@ -671,7 +662,6 @@ func FilterTopology(t *protoOperator.Topology, allowed map[string]bool) {
 	check("echo", &t.EchoNodes)
 	check("messaging", &t.MessagingNodes)
 	check("mailbox", &t.MailboxNodes)
-	check("personalauth", &t.PersonalauthNodes)
 }
 
 // ServiceConfigValues converts a DeployConfigs into a Helm values map.
@@ -692,7 +682,6 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 		{"echo", dc.EchoConfig},
 		{"messaging", dc.MessagingConfig},
 		{"mailbox", dc.MailboxConfig},
-		{"personalauth", dc.PersonalauthConfig},
 		{"gateway", dc.GatewayConfig},
 		{"oauth", dc.OauthConfig},
 		{"opa", dc.OpaConfig},

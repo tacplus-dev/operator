@@ -672,13 +672,20 @@ func appendKubernetesServiceAccountMatcher(delegate *protoKernel.Delegate, names
 // fails closed. Only the broker kind is set here — everything else about who may
 // attest a login is still kernel's Delegate record, not this map.
 //
-// oauth brokers an IdP-validated login. personalauth brokers a DEVICE
-// proof: a device-held key registering and logging itself in, for a PERSONAL
-// principal that has no tenant IdP. It is deliberately NOT given "idp" as well
-// — a broker gets exactly the kinds it is built to verify.
+// oauth brokers an IdP-validated login, and is given exactly that kind: a
+// broker gets exactly the kinds it is built to verify. personalauth, the
+// device broker, went to the boneyard, and its "device" grant with it
+// (retiredDelegates).
 var authBrokerKinds = map[string][]string{
-	"oauth":        {"idp"},
-	"personalauth": {"device"},
+	"oauth": {"idp"},
+}
+
+// retiredDelegates are the delegates of services the operator no longer
+// renders whose kernel.yaml entry still grants something: EnsureServiceDelegates
+// removes them, so nothing that runs as one keeps the grant. personalauth held
+// the "device" auth broker kind.
+var retiredDelegates = map[string]bool{
+	"personalauth": true,
 }
 
 // authBrokerKindsFor returns the auth_broker_kinds a newly created delegate for
@@ -731,6 +738,17 @@ func EnsureServiceDelegates(cfgDir string, cfg *protoOperator.Config) error {
 		return fmt.Errorf("loading service dependencies: %w", err)
 	}
 
+	changed := false
+	kept := kernelCfg.Delegates[:0]
+	for _, d := range kernelCfg.Delegates {
+		if retiredDelegates[d.Name] {
+			changed = true
+			continue
+		}
+		kept = append(kept, d)
+	}
+	kernelCfg.Delegates = kept
+
 	// Keyed by (name, tenant_namespace), not by name alone: a tenant-owned
 	// service has one delegate per tenant, all sharing the service's name and
 	// differing only in tenant_namespace (kernel's item-2 keying). Keying by
@@ -744,7 +762,6 @@ func EnsureServiceDelegates(cfgDir string, cfg *protoOperator.Config) error {
 	if err != nil {
 		return fmt.Errorf("resolving deployed service instances: %w", err)
 	}
-	changed := false
 
 	for _, inst := range deployed {
 		svc := inst.Service

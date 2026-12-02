@@ -58,9 +58,6 @@ func writeConfigOutput(cfgDir string, dc *DeployConfigs) error {
 	if len(dc.MailboxConfig) > 0 && t.MailboxNodes > 0 && dc.Cfg.GetOptionalServices().GetMailbox() {
 		serviceFiles["mailbox"] = dc.MailboxConfig
 	}
-	if len(dc.PersonalauthConfig) > 0 && t.PersonalauthNodes > 0 && dc.Cfg.GetOptionalServices().GetPersonalauth() {
-		serviceFiles["personalauth"] = dc.PersonalauthConfig
-	}
 	for name, data := range dc.StratumConfigs {
 		if len(data) > 0 {
 			serviceFiles[name] = data

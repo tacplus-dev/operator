@@ -37,6 +37,9 @@ func LoadConfig(cfgDir string) (*protoOperator.Config, error) {
 		if err := refuseRetiredStratumTopology(data); err != nil {
 			return nil, fmt.Errorf("%s: %w", OperatorSettingsFile, err)
 		}
+		if err := refuseRetiredPersonalauth(data); err != nil {
+			return nil, fmt.Errorf("%s: %w", OperatorSettingsFile, err)
+		}
 		part, err := protoOperator.ConfigFromBytes(data)
 		if err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", OperatorSettingsFile, err)
@@ -209,6 +212,33 @@ func refuseRetiredStratumTopology(data []byte) error {
 		return err
 	}
 	return retired(settings, "stratum_disk_persistence", "stratumDiskPersistence")
+}
+
+// refuseRetiredPersonalauth reports an operator.yaml that still sets
+// optional_services.personalauth or topology.personalauth_nodes, in either
+// spelling ConfigFromBytes accepts. personalauth went to the boneyard
+// (tacplus-dev/roadmap items/tacplus-registry-and-floor.md) and both fields are
+// reserved now; without this the keys would be dropped and a deployment that
+// asked for the device login broker would start without one.
+func refuseRetiredPersonalauth(data []byte) error {
+	var settings map[string]any
+	if err := yaml.Unmarshal(data, &settings); err != nil {
+		return nil
+	}
+	for _, f := range []struct{ parent, parentCamel, key, camel string }{
+		{"optional_services", "optionalServices", "personalauth", "personalauth"},
+		{"topology", "topology", "personalauth_nodes", "personalauthNodes"},
+	} {
+		for _, parent := range []string{f.parent, f.parentCamel} {
+			m, _ := settings[parent].(map[string]any)
+			_, snake := m[f.key]
+			_, lower := m[f.camel]
+			if snake || lower {
+				return fmt.Errorf("%s.%s: personalauth is retired: it went to the boneyard and no image of it is published (tacplus-dev/roadmap items/tacplus-registry-and-floor.md); remove %s.%s", f.parent, f.key, f.parent, f.key)
+			}
+		}
+	}
+	return nil
 }
 
 // retiredPKIKeys are crypto.yaml keys under pki whose fields are reserved now

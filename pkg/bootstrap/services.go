@@ -22,12 +22,11 @@ var kernelAuthenticatedServiceNames = map[string]bool{
 	"operator": true,
 	// timedb and graphdb went to the boneyard 2026-08-25 (BIG GOAL 3, first
 	// move #1): out of the fleet build, protos deleted, no image published.
-	"stratum":      true,
-	"echo":         true,
-	"messaging":    true,
-	"mailbox":      true,
-	"personalauth": true,
-	"blobstore":    true,
+	"stratum":   true,
+	"echo":      true,
+	"messaging": true,
+	"mailbox":   true,
+	"blobstore": true,
 	// redo, deployed with stratum: one /system instance.
 	"redo": true,
 }
@@ -252,9 +251,6 @@ func DeployedKernelAuthServices(cfg *protoOperator.Config) []string {
 	}
 	if opt.GetMailbox() && topo.GetMailboxNodes() > 0 {
 		out = append(out, "mailbox")
-	}
-	if opt.GetPersonalauth() && topo.GetPersonalauthNodes() > 0 {
-		out = append(out, "personalauth")
 	}
 	if opt.GetBlobstore() && topo.GetBlobstoreNodes() > 0 {
 		out = append(out, "blobstore")

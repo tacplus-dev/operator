@@ -200,8 +200,7 @@ func TestEveryDeployArtifactIsClassified(t *testing.T) {
 	validated := map[string]bool{
 		"BootstrapYAMLs": true,
 		"EchoConfig":     true, "MessagingConfig": true, "MailboxConfig": true,
-		"PersonalauthConfig": true,
-		"AppConfigs":         true, "GatewayConfig": true,
+		"AppConfigs": true, "GatewayConfig": true,
 		"EventbusConfigs": true, "OauthConfig": true, "OpaConfig": true,
 		"StratumConfigs":          true,
 		"RedoConfig":              true,

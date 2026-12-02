@@ -32,3 +32,5 @@ project). `init config` applies a local template file (was SeaBeam's private con
 `.gitlab-ci.yml` (SeaBeam's pipeline, compiler image and proto clone) and the `registry:` block of
 `proto/dependencies.yaml` (SeaBeam's GitLab project id and interface names). The proto is this repository's own;
 its dependencies come through `depends` from their tacplus-dev homes.
+
+Ported through `f84a1158798540bf51f02c5743f3dcd013171dd5`.

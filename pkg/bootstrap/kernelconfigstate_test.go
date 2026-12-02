@@ -1,13 +1,16 @@
 package bootstrap
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/tacplus-dev/operator/tacplus/s2sm/state/services/config_state"
 	grpcconfig_pb "github.com/tacplus-dev/operator/tacplus/types/sys/grpcconfig"
 )
 
@@ -87,5 +90,33 @@ func TestWriteOperatorBootstrapConfigAtTheChassisPath(t *testing.T) {
 	}
 	if grpcconfig_pb.BootstrapConfigPath != "/etc/tacplus/bootstrap.yaml" {
 		t.Errorf("BootstrapConfigPath = %q: the operator chart mounts /etc/tacplus for it", grpcconfig_pb.BootstrapConfigPath)
+	}
+}
+
+// A kernel that is down for longer than one bring-up waits must not leave the
+// operator without its records until a restart: a failed bring-up is tried
+// again until one succeeds, and its state client is then the one read.
+func TestKernelConfigStateRetriesTheBringUpUntilItSucceeds(t *testing.T) {
+	var attempts atomic.Int32
+	want := new(config_state.StateClient)
+	k := retryKernelConfigState(func() (*config_state.StateClient, error) {
+		if attempts.Add(1) < 3 {
+			return nil, errors.New("kernel unreachable")
+		}
+		return want, nil
+	}, time.Millisecond, zap.NewNop())
+
+	deadline := time.Now().Add(10 * time.Second)
+	for k.client.Load() == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("no state client after %d bring-up attempts", attempts.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := k.client.Load(); got != want {
+		t.Errorf("state client = %p, want the successful bring-up's %p", got, want)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Errorf("bring-up attempts = %d, want 3: two failures, then the success", got)
 	}
 }

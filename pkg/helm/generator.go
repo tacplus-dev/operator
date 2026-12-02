@@ -1133,17 +1133,16 @@ func effectiveTopology(cfg *protoOperator.Config, nodeCount int) *protoOperator.
 
 func cloneTopology(t *protoOperator.Topology) *protoOperator.Topology {
 	return &protoOperator.Topology{
-		KernelNodes:       t.KernelNodes,
-		EventbusNodes:     t.EventbusNodes,
-		GatewayNodes:      t.GatewayNodes,
-		OauthNodes:        t.OauthNodes,
-		OpaNodes:          t.OpaNodes,
-		StratumMembers:    t.StratumMembers,
-		EchoNodes:         t.EchoNodes,
-		MessagingNodes:    t.MessagingNodes,
-		MailboxNodes:      t.MailboxNodes,
-		PersonalauthNodes: t.PersonalauthNodes,
-		BlobstoreNodes:    t.BlobstoreNodes,
+		KernelNodes:    t.KernelNodes,
+		EventbusNodes:  t.EventbusNodes,
+		GatewayNodes:   t.GatewayNodes,
+		OauthNodes:     t.OauthNodes,
+		OpaNodes:       t.OpaNodes,
+		StratumMembers: t.StratumMembers,
+		EchoNodes:      t.EchoNodes,
+		MessagingNodes: t.MessagingNodes,
+		MailboxNodes:   t.MailboxNodes,
+		BlobstoreNodes: t.BlobstoreNodes,
 		// Carry the app's services. A field-by-field clone silently drops
 		// anything added later — which is the failure mode a fixed-field message
 		// invites, and it dropped app_services on the first attempt. It dropped
@@ -1351,14 +1350,6 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 				Key:            "gmail_service_account_json",
 				GitLabVariable: "CREW_MAIL_SA_KEY_JSON",
 			}}}))
-	}
-
-	// personalauth — the login broker for PERSONAL principals. Disabled by
-	// default. Same shape as oauth, which is the other login broker: stateless,
-	// gRPC on 8443, kernel access arranged by the generated ServiceManager.
-	if opt.GetPersonalauth() && topo.GetPersonalauthNodes() > 0 {
-		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "personalauth", Replicas: topo.PersonalauthNodes, Image: g.imageRef(cfg, "personalauth"), HasGRPC: true, ListenPort: 8443,
-			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m"}))
 	}
 
 	// blobstore — the platform's binary blob primitive. Disabled by default.

@@ -73,7 +73,6 @@ func BuildBundle(cfgDir string) (*Bundle, error) {
 		{"echo", dc.EchoConfig},
 		{"messaging", dc.MessagingConfig},
 		{"mailbox", dc.MailboxConfig},
-		{"personalauth", dc.PersonalauthConfig},
 		{"gateway", dc.GatewayConfig},
 		{"oauth", dc.OauthConfig},
 		{"opa", dc.OpaConfig},
