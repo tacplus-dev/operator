@@ -19,6 +19,7 @@ Unreleased; tacplus floor 2.4 declared in `tacplus.yaml` (#1 still open, blocked
 - Release v0.2.0 from main carrying #47 and the three seatrials fixes (4Gi volume minimum, StorageClass read from the API, stratum member_port) (#53; for fleet-seatrials#83). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-27.
 - Render redo as one `/system` instance in the platform namespace, not in the restore tenant (#57; for fleet-seatrials#3; Jody 2026-11-07). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-27.
 - Release v0.3.0 from main carrying per-tenant Stratum (#2) and the /system redo (#57) (#58; for fleet-seatrials#3). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-27.
+- Inherited (looper#264): Retire GitHub Actions here: planning-files.yml goes to the build pipeline (looper#18) (#77), the other half of tacplus-dev/looper#18, which is approved; its approval came with it (looper#342). The looper, 2026-12-02.
 
 ## Later
 - Declare the tacplus floor 2.4 (#1), after tacplus#188
