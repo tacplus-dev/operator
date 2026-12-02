@@ -51,3 +51,6 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-01 looper release v0.3.4 (https://github.com/tacplus-dev/operator/releases/tag/v0.3.4)
 - 2026-12-01 looper release v0.3.5 (https://github.com/tacplus-dev/operator/releases/tag/v0.3.5)
 - 2026-12-01 looper release v0.3.6 (https://github.com/tacplus-dev/operator/releases/tag/v0.3.6)
+- 2026-12-01 looper issue The release build of release/0.1 is red at 82dbed0 (#59)
+- 2026-12-01 looper issue The release build of release/0.1 is red at 82dbed0 (#67)
+- 2026-12-01 looper issue The release build of release/0.1 is red at 82dbed0 (#69)
