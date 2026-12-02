@@ -90,15 +90,6 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-        # The operator holds a kernel identity of its own. Same env var and mount
-        # path the generated fleet chart gives every other service
-        # (pkg/helm/generator.go withKernelServiceAuth). BOOTSTRAP_CONFIG is NOT
-        # set here: the operator generates its own chassis bootstrap config at
-        # runtime from its PKI and topology and points the env var at it. The
-        # reconciler uses this identity to read kernel's tenant records
-        # (pkg/bootstrap/kernelconfigstate.go).
-        - name: KERNEL_K8S_TOKEN_FILE
-          value: /var/run/secrets/schematic/kernel/token
         # Mirrors the SCHEMATIC_LOCAL_IMAGES env var the one-shot `apply` CLI
         # reads from its shell (pkg/helm/generator.go imageRefProj) so the
         # in-cluster reconciler resolves the same image references instead of
@@ -125,6 +116,15 @@ spec:
           mountPath: /config
         - name: tmp
           mountPath: /tmp
+        # The operator holds a kernel identity of its own, from the kernel-token
+        # mount (the path every other service's chart gives it,
+        # pkg/helm/generator.go withKernelServiceAuth). It generates its own
+        # chassis bootstrap config at runtime from its PKI and topology, naming
+        # that token in k8s_token_file, and writes it here, at tacplus 2.8's fixed
+        # /etc/tacplus/bootstrap.yaml (#75). The reconciler uses this identity to
+        # read kernel's tenant records (pkg/bootstrap/kernelconfigstate.go).
+        - name: chassis-bootstrap
+          mountPath: /etc/tacplus
         {{- if not .Values.config.bundle }}
         - name: config
           mountPath: /config/operator.yaml
@@ -184,6 +184,8 @@ spec:
       - name: config-mutable
         emptyDir: {}
       - name: tmp
+        emptyDir: {}
+      - name: chassis-bootstrap
         emptyDir: {}
       {{- if .Values.config.bundle }}
       - name: config-bundle

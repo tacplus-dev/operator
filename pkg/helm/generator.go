@@ -1081,6 +1081,10 @@ const (
 	kernelServiceTokenFile      = kernelServiceTokenMountPath + "/token"
 )
 
+// KernelServiceTokenFile is the projected kernel token a kernel-authenticated
+// pod reads, the operator's own included (helm/templates/deployment.yaml).
+const KernelServiceTokenFile = kernelServiceTokenFile
+
 func kernelTokenAudience() string {
 	return "schematic-kernel"
 }

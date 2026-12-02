@@ -21,6 +21,7 @@ import (
 	"github.com/tacplus-dev/operator/pkg/upgrade"
 	loggerchassis "github.com/tacplus-dev/operator/tacplus/chassis/logger"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
+	grpcconfig_pb "github.com/tacplus-dev/operator/tacplus/types/sys/grpcconfig"
 )
 
 // --- run (default) ---
@@ -108,7 +109,7 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error 
 	// Kernel's tenant records come from the generated kernel.ConfigState state
 	// client, brought up in the background (startKernelConfigState). Until it
 	// is, the provider renders operator.yaml's tenants only.
-	provider := NewServiceConfigProvider(dir, startKernelConfigState(dir, log).Proto)
+	provider := NewServiceConfigProvider(dir, startKernelConfigState(dir, grpcconfig_pb.BootstrapConfigPath, log).Proto)
 	pollInterval := upgrade.PollInterval
 	if cfg.Dev {
 		pollInterval = upgrade.DevPollInterval

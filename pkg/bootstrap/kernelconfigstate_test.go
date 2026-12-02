@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -32,10 +33,10 @@ func TestKernelConfigStateBeforeKernelYieldsNoRecordTenants(t *testing.T) {
 // bring-up retrying in the background.
 func TestStartKernelConfigStateDoesNotBlockOnKernel(t *testing.T) {
 	dir := recordTenantsTestDir(t)
-	t.Setenv(grpcconfig_pb.BootstrapConfigEnv, "")
+	bootstrapPath := filepath.Join(t.TempDir(), "tacplus", "bootstrap.yaml")
 
 	started := make(chan *kernelConfigState)
-	go func() { started <- startKernelConfigState(dir, zap.NewNop()) }()
+	go func() { started <- startKernelConfigState(dir, bootstrapPath, zap.NewNop()) }()
 	var k *kernelConfigState
 	select {
 	case k = <-started:
@@ -46,7 +47,10 @@ func TestStartKernelConfigStateDoesNotBlockOnKernel(t *testing.T) {
 	// The bootstrap config is written first; once it is, the background
 	// goroutine is in sm.New(), which cannot reach a kernel here.
 	deadline := time.Now().Add(10 * time.Second)
-	for os.Getenv(grpcconfig_pb.BootstrapConfigEnv) == "" {
+	for {
+		if _, err := os.Stat(bootstrapPath); err == nil {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("operator bootstrap config was never written")
 		}
@@ -54,5 +58,34 @@ func TestStartKernelConfigStateDoesNotBlockOnKernel(t *testing.T) {
 	}
 	if got := k.Proto(); got != nil {
 		t.Fatalf("Proto() with no kernel reachable = %v, want nil", got)
+	}
+}
+
+// tacplus 2.8's chassis finds its bootstrap config only at -c/--config or the
+// fixed grpcconfig_pb.BootstrapConfigPath, no longer through an environment
+// variable (tacplus#262), so the operator writes its own where sm.New() reads
+// it. The file holds no key material but is the operator's identity's
+// bootstrap: 0600.
+func TestWriteOperatorBootstrapConfigAtTheChassisPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tacplus", "bootstrap.yaml")
+	if err := writeOperatorBootstrapConfig(recordTenantsTestDir(t), path); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0600 {
+		t.Errorf("%s mode = %v, want 0600", path, fi.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grpcconfig_pb.ConfigFromBytes(data); err != nil {
+		t.Errorf("the written bootstrap is not a grpcconfig.Config: %v", err)
+	}
+	if grpcconfig_pb.BootstrapConfigPath != "/etc/tacplus/bootstrap.yaml" {
+		t.Errorf("BootstrapConfigPath = %q: the operator chart mounts /etc/tacplus for it", grpcconfig_pb.BootstrapConfigPath)
 	}
 }

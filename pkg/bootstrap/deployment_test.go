@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/tacplus-dev/operator/pkg/helm"
 	wrapperX509 "github.com/tacplus-dev/operator/tacplus/chassis/x509"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
@@ -229,5 +230,19 @@ func TestProviderReportsWhetherRecordsWereRead(t *testing.T) {
 	}
 	if !read.TenantsComplete || read.TenantIds["zeta"] != "z1y2x3w4" {
 		t.Errorf("records read: TenantsComplete = %v, TenantIds = %v", read.TenantsComplete, read.TenantIds)
+	}
+}
+
+// The operator's own identity presents the projected kernel token the chart
+// mounts; tacplus 2.8's chassis reads its path from the bootstrap config's
+// k8s_token_file, no longer from KERNEL_K8S_TOKEN_FILE (tacplus#262).
+func TestOperatorBootstrapNamesItsKernelTokenFile(t *testing.T) {
+	dc, err := BuildDeployConfigs(writeDeploymentFixture(t, deploymentFixtureConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "k8s_token_file: " + helm.KernelServiceTokenFile + "\n"
+	if !bytes.Contains(dc.OperatorBootstrapConfig, []byte(want)) {
+		t.Errorf("operator bootstrap config lacks %q:\n%s", want, dc.OperatorBootstrapConfig)
 	}
 }
