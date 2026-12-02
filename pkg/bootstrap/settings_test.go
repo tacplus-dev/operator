@@ -265,3 +265,30 @@ func TestLoadConfigRefusesRetiredStratumTopology(t *testing.T) {
 		t.Errorf("topology.stratum_members = %d, want 3", got)
 	}
 }
+
+// personalauth went to the boneyard (tacplus-dev/roadmap items/tacplus-registry-and-floor.md: "Dead, boneyard
+// only"): tacplus-dev publishes no image of it and the operator renders it nowhere. Its field numbers are
+// reserved, so ConfigFromBytes would drop the keys and a deployment that asked for the device login broker
+// would quietly start without it. LoadConfig refuses them instead, false or 0 too.
+func TestLoadConfigRefusesRetiredPersonalauth(t *testing.T) {
+	for _, tc := range []struct{ settings, key string }{
+		{"fqdn: cluster.example.com\noptional_services:\n  personalauth: true\n", "optional_services.personalauth"},
+		{"fqdn: cluster.example.com\noptional_services:\n  personalauth: false\n", "optional_services.personalauth"},
+		{"fqdn: cluster.example.com\ntopology:\n  personalauth_nodes: 3\n", "topology.personalauth_nodes"},
+		{`{"fqdn": "cluster.example.com", "optionalServices": {"personalauth": true}}`, "optional_services.personalauth"},
+		{`{"fqdn": "cluster.example.com", "topology": {"personalauthNodes": 0}}`, "topology.personalauth_nodes"},
+	} {
+		dir := t.TempDir()
+		writeFileString(t, filepath.Join(dir, OperatorSettingsFile), tc.settings)
+
+		_, err := LoadConfig(dir)
+		if err == nil {
+			t.Fatalf("LoadConfig accepted an operator.yaml that sets %s:\n%s", tc.key, tc.settings)
+		}
+		for _, want := range []string{OperatorSettingsFile, tc.key, "personalauth is retired"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to name %q", err, want)
+			}
+		}
+	}
+}

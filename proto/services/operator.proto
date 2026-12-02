@@ -160,12 +160,13 @@ message Topology {
   // Defaults to 1 for the same reason as messaging_nodes.
   int32 mailbox_nodes = 20 [(spec.default_int) = 1];
 
-  // personalauth_nodes is used when optional_services.personalauth = true.
-  // Defaults to 3, not 1: this is the login path for PERSONAL principals, so a
-  // single replica makes every device registration and every device login
-  // unavailable for the length of a rollout. Same reasoning, and the same
-  // count, as oauth_nodes.
-  int32 personalauth_nodes = 21 [(spec.default_int) = 3];
+  // 21 held personalauth_nodes. personalauth, the device login broker for
+  // PERSONAL principals, went to the boneyard (tacplus-dev/roadmap
+  // items/tacplus-registry-and-floor.md): tacplus-dev publishes no image of it.
+  // Reserved, not silently reused; an operator.yaml that still sets it is
+  // refused at load.
+  reserved 21;
+  reserved "personalauth_nodes";
 
   // blobstore_nodes is used when optional_services.blobstore = true.
   //
@@ -233,11 +234,11 @@ message OptionalServices {
   // Disabled by default; requires messaging.
   bool mailbox = 11;
 
-  // personalauth — the login broker for PERSONAL principals (personalauth.proto).
-  // Today one arm: DEVICE, a device-held key registering and logging itself in.
-  // personalauth_nodes replicas when enabled. Disabled by default: a cluster
-  // whose people all arrive through a tenant IdP has no use for it.
-  bool personalauth = 12;
+  // 12 held personalauth, the device login broker for PERSONAL principals. It
+  // went to the boneyard with topology's personalauth_nodes: reserved, not
+  // silently reused; an operator.yaml that still sets it is refused at load.
+  reserved 12;
+  reserved "personalauth";
 
   // blobstore — the platform's binary blob primitive (blobstore.proto): a
   // two-pod mirror of content-addressed files, with its metadata in stratum

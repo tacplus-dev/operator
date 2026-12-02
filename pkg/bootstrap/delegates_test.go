@@ -513,57 +513,33 @@ func TestEnsureServiceDelegatesPreservesAuthBrokerKinds(t *testing.T) {
 	t.Fatal("acmebroker delegate not found")
 }
 
-// TestEnsureServiceDelegatesGivesPersonalauthTheDeviceKind pins the personalauth
-// delegate's shape: exactly auth_broker_kinds [device], and no tenant_namespace.
-//
-// The kind is what makes kernel accept a mint brokered through personalauth —
-// MintUserToken refuses a delegate whose auth_broker_kinds does not contain the
-// request's kind, so without it every device registration and device login fails
-// closed. It must NOT also carry "idp": a broker gets exactly the kinds it
-// verifies.
-//
-// The empty tenant_namespace is the /system root. personalauth mints
-// /people/<pid> tokens, which are not tenant data and have no tenant to name.
-func TestEnsureServiceDelegatesGivesPersonalauthTheDeviceKind(t *testing.T) {
-	dir := t.TempDir()
-	kernelPath := setupKernelYAML(t, dir, nil)
-
-	cfg := &protoOperator.Config{
-		Topology: &protoOperator.Topology{
-			KernelNodes:       1,
-			GatewayNodes:      1,
-			PersonalauthNodes: 1,
-		},
-		OptionalServices: &protoOperator.OptionalServices{
-			Personalauth: true,
-		},
+// TestNoServiceIsGivenTheDeviceBrokerKind pins the device broker grant's
+// retirement with personalauth, the one service that held it: oauth is the only
+// auth broker, and it brokers exactly "idp". Kernel refuses MintUserToken for a
+// delegate whose auth_broker_kinds lacks the request's kind, so a grant left
+// here would let whatever runs as that delegate broker device logins.
+func TestNoServiceIsGivenTheDeviceBrokerKind(t *testing.T) {
+	if len(authBrokerKinds) != 1 {
+		t.Fatalf("authBrokerKinds = %v, want oauth alone", authBrokerKinds)
 	}
-
-	if err := EnsureServiceDelegates(dir, cfg); err != nil {
-		t.Fatal(err)
+	if got := authBrokerKindsFor("oauth"); len(got) != 1 || got[0] != "idp" {
+		t.Fatalf("oauth auth_broker_kinds = %v, want [idp]", got)
 	}
-
-	for _, d := range loadDelegates(t, kernelPath) {
-		if d.Name != "personalauth" {
-			continue
-		}
-		if len(d.AuthBrokerKinds) != 1 || d.AuthBrokerKinds[0] != "device" {
-			t.Fatalf("personalauth auth_broker_kinds = %v, want [device]", d.AuthBrokerKinds)
-		}
-		if d.TenantNamespace != "" {
-			t.Fatalf("personalauth tenant_namespace = %q, want empty (/system)", d.TenantNamespace)
-		}
-		return
+	if got := authBrokerKindsFor("personalauth"); got != nil {
+		t.Fatalf("personalauth auth_broker_kinds = %v, want none: it is retired", got)
 	}
-	t.Fatal("personalauth delegate not found")
 }
 
-// TestEnsureServiceDelegatesSkipsPersonalauthWhenDisabled is the negative half:
-// personalauth is disabled by default, so a config that does not ask for it must
-// not get a delegate carrying the device broker capability.
-func TestEnsureServiceDelegatesSkipsPersonalauthWhenDisabled(t *testing.T) {
+// TestEnsureServiceDelegatesDropsTheRetiredPersonalauthDelegate: a kernel.yaml
+// written while personalauth rendered still holds its delegate, with the device
+// broker kind. Nothing runs as it now, so EnsureServiceDelegates removes it,
+// and the grant with it; every other delegate stays.
+func TestEnsureServiceDelegatesDropsTheRetiredPersonalauthDelegate(t *testing.T) {
 	dir := t.TempDir()
-	kernelPath := setupKernelYAML(t, dir, nil)
+	kernelPath := setupKernelYAML(t, dir, []SourceDelegate{
+		{Name: "personalauth", AuthorizedServices: []string{"personalauth", "kernel"}, AuthBrokerKinds: []string{"device"}},
+		{Name: "acmebroker", AuthorizedServices: []string{"acmebroker", "kernel"}},
+	})
 
 	cfg := &protoOperator.Config{
 		Topology: &protoOperator.Topology{
@@ -576,10 +552,17 @@ func TestEnsureServiceDelegatesSkipsPersonalauthWhenDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	kept := false
 	for _, d := range loadDelegates(t, kernelPath) {
 		if d.Name == "personalauth" {
-			t.Fatalf("personalauth delegate created while optional_services.personalauth is false")
+			t.Fatalf("the retired personalauth delegate is still in kernel.yaml: %+v", d)
 		}
+		if d.Name == "acmebroker" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("EnsureServiceDelegates dropped acmebroker, which is not retired")
 	}
 }
 

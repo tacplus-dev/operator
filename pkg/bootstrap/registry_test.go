@@ -65,15 +65,16 @@ func TestS2SClientGetsTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// personalauth → kernel.Mint. The vservice host_label leg this test also used to
+	// oauth → kernel.Mint (personalauth was this test's subject until it went
+	// to the boneyard). The vservice host_label leg this test also used to
 	// cover (argus → stratum.RecordMap, GraphdbQuery, TimedbQuery) lost its
 	// last subject when argus was deleted 2026-09-01; every remaining
 	// (spec.grpc_s2s_client) in the fleet names a concrete service.
-	personalauthDeps := sd.authorizedServicesFor("personalauth")
-	has := toSet(personalauthDeps)
+	oauthDeps := sd.authorizedServicesFor("oauth")
+	has := toSet(oauthDeps)
 	for _, expected := range []string{"kernel"} {
 		if !has[expected] {
-			t.Errorf("personalauth deps %v missing %q", personalauthDeps, expected)
+			t.Errorf("oauth deps %v missing %q", oauthDeps, expected)
 		}
 	}
 }
