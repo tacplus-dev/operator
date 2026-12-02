@@ -1200,7 +1200,7 @@ func TestApplyReleaseSkipsUpgradeWhenTheRenderIsUnchanged(t *testing.T) {
 	vals := map[string]interface{}{"kernel0": map[string]interface{}{"config": "seed: one\n"}}
 
 	for i := 0; i < 2; i++ {
-		if err := r.applyRelease(ctx, cfg, ch, "schematic", vals); err != nil {
+		if err := r.applyRelease(ctx, cfg, ch, "schematic", vals, true); err != nil {
 			t.Fatalf("reconcile %d: %v", i+1, err)
 		}
 	}
@@ -1213,7 +1213,7 @@ func TestApplyReleaseSkipsUpgradeWhenTheRenderIsUnchanged(t *testing.T) {
 	}
 
 	changed := map[string]interface{}{"kernel0": map[string]interface{}{"config": "seed: two\n"}}
-	if err := r.applyRelease(ctx, cfg, ch, "schematic", changed); err != nil {
+	if err := r.applyRelease(ctx, cfg, ch, "schematic", changed, true); err != nil {
 		t.Fatalf("reconcile with changed values: %v", err)
 	}
 	deployed, err := cfg.Releases.Deployed(releaseName)
@@ -1225,11 +1225,54 @@ func TestApplyReleaseSkipsUpgradeWhenTheRenderIsUnchanged(t *testing.T) {
 	}
 
 	// The manifest an upgrade stores compares equal too, not only an install's.
-	if err := r.applyRelease(ctx, cfg, ch, "schematic", changed); err != nil {
+	if err := r.applyRelease(ctx, cfg, ch, "schematic", changed, true); err != nil {
 		t.Fatalf("reconcile after the upgrade: %v", err)
 	}
 	if history, err = cfg.Releases.History(releaseName); err != nil || len(history) != 2 {
 		t.Fatalf("a no-op reconcile after an upgrade left %d revisions (err %v), want 2", len(history), err)
+	}
+}
+
+// Until the operator has read kernel's tenant records, the chart it renders
+// lists operator.yaml's tenants alone, so upgrading a running release would
+// remove every record tenant's instances until the read. The release is
+// installed when there is none (on a fresh cluster kernel is not up until it
+// is), but a running one is left unchanged until the records are read.
+func TestApplyReleaseLeavesARunningReleaseUntilTenantRecordsAreRead(t *testing.T) {
+	ctx := context.Background()
+	cfg := stalePendingReleaseStorage(t)
+	cfg.Capabilities = chartutil.DefaultCapabilities
+	r := &Reconciler{
+		client: fake.NewClientBuilder().WithScheme(immutableTestScheme(t)).Build(),
+		log:    zap.NewNop(),
+	}
+	ch := generatedTestChart(t)
+	vals := map[string]interface{}{"kernel0": map[string]interface{}{"config": "seed: one\n"}}
+
+	if err := r.applyRelease(ctx, cfg, ch, "schematic", vals, false); err != nil {
+		t.Fatalf("installing before the records are read: %v", err)
+	}
+	if _, err := cfg.Releases.Deployed(releaseName); err != nil {
+		t.Fatalf("no release installed before the records were read: %v", err)
+	}
+
+	changed := map[string]interface{}{"kernel0": map[string]interface{}{"config": "seed: two\n"}}
+	if err := r.applyRelease(ctx, cfg, ch, "schematic", changed, false); err != nil {
+		t.Fatalf("reconcile before the records are read: %v", err)
+	}
+	if history, err := cfg.Releases.History(releaseName); err != nil || len(history) != 1 {
+		t.Fatalf("a reconcile before the records were read left %d revisions (err %v), want the running one alone", len(history), err)
+	}
+
+	if err := r.applyRelease(ctx, cfg, ch, "schematic", changed, true); err != nil {
+		t.Fatalf("reconcile once the records are read: %v", err)
+	}
+	deployed, err := cfg.Releases.Deployed(releaseName)
+	if err != nil {
+		t.Fatalf("reading deployed revision: %v", err)
+	}
+	if deployed.Version != 2 {
+		t.Fatalf("once the records were read the release is at revision %d, want 2", deployed.Version)
 	}
 }
 

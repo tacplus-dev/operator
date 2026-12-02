@@ -359,7 +359,11 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 		return fmt.Errorf("syncing tenant namespaces: %w", err)
 	}
 
-	if err := r.apply(ctx, charts, svcValues); err != nil {
+	// Until kernel's records are read the chart lists operator.yaml's tenants
+	// alone: a running release is left as it is rather than lose the record
+	// tenants' instances (applyRelease).
+	tenantsRead := r.configProvider == nil || sc == nil || sc.TenantsComplete
+	if err := r.apply(ctx, charts, svcValues, tenantsRead); err != nil {
 		return fmt.Errorf("applying charts: %w", err)
 	}
 
@@ -443,7 +447,7 @@ func countSchedulableNodes(nodes []corev1.Node) (int, bool) {
 // apply installs or upgrades the "schematic" Helm release using the in-memory
 // chart files produced by the generator. svcValues overrides values.yaml defaults
 // (typically per-service config YAML strings); nil is treated as an empty map.
-func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues map[string]interface{}) error {
+func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues map[string]interface{}, tenantsRead bool) error {
 	ns := r.namespace()
 
 	getter := &inClusterGetter{
@@ -476,12 +480,18 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues m
 	if svcValues == nil {
 		svcValues = map[string]interface{}{}
 	}
-	return r.applyRelease(ctx, actionCfg, ch, ns, svcValues)
+	return r.applyRelease(ctx, actionCfg, ch, ns, svcValues, tenantsRead)
 }
 
 // applyRelease installs the release when there is none, otherwise brings the
 // existing one to ch rendered with svcValues.
-func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configuration, ch *helmchart.Chart, ns string, svcValues map[string]interface{}) error {
+//
+// tenantsRead false says ch was rendered before kernel's tenant records were
+// read, so it lacks every record tenant's instances: a running release is then
+// left unchanged, since upgrading it would delete them until the read. A
+// release that does not exist yet is installed all the same: on a fresh
+// cluster kernel, and so its records, exists only once it is.
+func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configuration, ch *helmchart.Chart, ns string, svcValues map[string]interface{}, tenantsRead bool) error {
 	latest, histErr := actionCfg.Releases.Last(releaseName)
 
 	switch {
@@ -493,6 +503,13 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 		if recovered, err := recoverStalePendingRelease(actionCfg, latest, r.log); err != nil {
 			return err
 		} else if recovered {
+			return nil
+		}
+		if !tenantsRead {
+			r.log.Info("helm release left unchanged until kernel's tenant records are read",
+				zap.String("release", latest.Name),
+				zap.Int("version", latest.Version),
+			)
 			return nil
 		}
 		if err := r.removeKernelHotfixDrift(ctx, ns); err != nil {
