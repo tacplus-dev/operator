@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -244,5 +245,36 @@ func TestOperatorBootstrapNamesItsKernelTokenFile(t *testing.T) {
 	want := "k8s_token_file: " + helm.KernelServiceTokenFile + "\n"
 	if !bytes.Contains(dc.OperatorBootstrapConfig, []byte(want)) {
 		t.Errorf("operator bootstrap config lacks %q:\n%s", want, dc.OperatorBootstrapConfig)
+	}
+}
+
+// Every service the chart gives a kernel identity reads its token's path from
+// its bootstrap config on tacplus 2.8, as the operator does: the chart's
+// KERNEL_K8S_TOKEN_FILE reaches only a 2.6 chassis, so a 2.8 image without
+// k8s_token_file has no identity (tacplus#262, #78). Kernel alone has none.
+func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
+	cfg := deploymentFixtureConfig()
+	cfg.Topology.BlobstoreNodes = 2
+	cfg.Topology.AppServices = map[string]int32{"widgeter": 1}
+	cfg.OptionalServices = &protoOperator.OptionalServices{Blobstore: true, Oauth: true}
+	dc, err := BuildDeployConfigs(writeDeploymentFixture(t, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "k8s_token_file: " + helm.KernelServiceTokenFile + "\n"
+	seen := map[string]bool{}
+	for name, v := range ServiceConfigValues(dc) {
+		if strings.HasPrefix(name, "kernel") {
+			continue
+		}
+		seen[strings.TrimRight(name, "0123456789")] = true
+		if config := v.(map[string]interface{})["config"].(string); !strings.Contains(config, want) {
+			t.Errorf("%s bootstrap config lacks %q:\n%s", name, want, config)
+		}
+	}
+	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "redo", "blobstore", "widgeter", "stratum-acme", "stratum-people"} {
+		if !seen[name] {
+			t.Errorf("no %s bootstrap config built (built: %v)", name, seen)
+		}
 	}
 }
