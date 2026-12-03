@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/tacplus-dev/operator/pkg/helm"
 	protoGateway "github.com/tacplus-dev/operator/tacplus/types/services/gateway"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoHost "github.com/tacplus-dev/operator/tacplus/types/sys/host"
@@ -68,9 +69,13 @@ func normalizeBase64Field(m map[string]any) error {
 }
 
 // BuildBackendFields returns the backend connection YAML map fields
-// (endpoints, trusted_cas, spiffe_trust_domain, location_path) for services
-// connecting to kernel. Service bootstrap now uses projected Kubernetes tokens,
-// so no service cred_pair private key is emitted into bootstrap config.
+// (endpoints, trusted_cas, spiffe_trust_domain, location_path, k8s_token_file)
+// for services connecting to kernel. Service bootstrap now uses projected
+// Kubernetes tokens, so no service cred_pair private key is emitted into
+// bootstrap config: k8s_token_file names the one the chart projects
+// (withKernelServiceAuth), which tacplus 2.8's chassis reads from here, no
+// longer from KERNEL_K8S_TOKEN_FILE (tacplus#262, #78). A 2.6 chassis ignores
+// the field.
 func BuildBackendFields(trustedCAs []*protoX509.X509Cert, endpoints []*protoHost.Host, spiffeTrustDomain, locationPath string) (map[string]any, error) {
 	var trustedCAsSlice []any
 	for _, ca := range trustedCAs {
@@ -97,8 +102,9 @@ func BuildBackendFields(trustedCAs []*protoX509.X509Cert, endpoints []*protoHost
 	}
 
 	out := map[string]any{
-		"endpoints":   endpointsSlice,
-		"trusted_cas": trustedCAsSlice,
+		"endpoints":      endpointsSlice,
+		"trusted_cas":    trustedCAsSlice,
+		"k8s_token_file": helm.KernelServiceTokenFile,
 	}
 	if spiffeTrustDomain != "" {
 		out["spiffe_trust_domain"] = spiffeTrustDomain
