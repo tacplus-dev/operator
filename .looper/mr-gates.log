@@ -1,0 +1,10 @@
+the local build of operator fe67725, the gates full on base 2331346, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/operator/runs/20261203T012140Z-issue-78/builds/20261203T012307Z-870413516.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: cluster#85 27dd223, looper#373 3b1a417
+[2026-12-03T01:33:09Z] waiting for the local build's verdict: running since 11m
+[2026-12-03T01:43:09Z] waiting for the local build's verdict: running since 21m
+it took build slot 2 of 2 after 1353s waiting
+verdict: success: the gates full passed
+remote: 
+remote: Create a pull request for 'looper/mr-operator-78' on GitHub by visiting:        
+remote:      https://github.com/tacplus-dev/operator/pull/new/looper/mr-operator-78        
+remote: 
