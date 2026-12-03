@@ -56,6 +56,7 @@ import (
 	"github.com/tacplus-dev/operator/pkg/upgrade"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
+	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
 )
 
 // ReconcileInterval is how often the reconciler re-checks cluster state
@@ -171,6 +172,12 @@ func New(cfg *protoOperator.Config, configProvider ServiceConfigProvider, checke
 		series:         series,
 		versionLock:    versionLock,
 	}
+}
+
+// SetServiceSecrets gives the generator the uni-config's service secrets
+// (#17), which it renders into each service's own Secret.
+func (r *Reconciler) SetServiceSecrets(s *protoOperatorV1.Secrets) {
+	r.generator.SetSecrets(s)
 }
 
 // Start implements manager.Runnable so the reconciler can be registered with

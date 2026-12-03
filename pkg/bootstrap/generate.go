@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	"helm.sh/helm/v3/pkg/action"
@@ -17,7 +18,6 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
-	"github.com/tacplus-dev/operator/pkg/helm"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
@@ -62,6 +62,8 @@ func runGenerateCmd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	shellLocalImages(cfg)
+
 	if generateGateways > 0 {
 		if cfg.Topology == nil {
 			cfg.Topology = &protoOperator.Topology{}
@@ -95,15 +97,11 @@ func runGenerateCmd(cmd *cobra.Command, args []string) error {
 		outDir = "charts"
 	}
 
-	tenantOwned, err := TenantOwnedServices()
+	g, err := newGenerator(dir, nil)
 	if err != nil {
-		return fmt.Errorf("reading tenant-owned services from registry: %w", err)
+		return err
 	}
-	pinnedTenant, err := PinnedTenantServices()
-	if err != nil {
-		return fmt.Errorf("reading pinned-tenant services from registry: %w", err)
-	}
-	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant).WithKernelConfig(dc.Kernel)
+	g = g.WithKernelConfig(dc.Kernel)
 	charts, err := g.Generate(cfg, 0, false)
 	if err != nil {
 		return err
@@ -151,6 +149,8 @@ func runApply(cmd *cobra.Command, args []string) error {
 	var cfg *protoOperator.Config
 	var svcValues map[string]interface{}
 	var kernel *protoKernel.Config
+	// dir stays empty for a bundle, which carries no service secrets.
+	var dir string
 
 	if applyBundleFile != "" {
 		b, err := LoadBundle(applyBundleFile)
@@ -167,7 +167,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	} else {
-		dir := resolveConfigDir()
+		dir = resolveConfigDir()
 		var err error
 		cfg, err = LoadConfig(dir)
 		if err != nil {
@@ -191,6 +191,8 @@ func runApply(cmd *cobra.Command, args []string) error {
 		kernel = dc.Kernel
 	}
 
+	shellLocalImages(cfg)
+
 	if applyGateways > 0 {
 		if cfg.Topology == nil {
 			cfg.Topology = &protoOperator.Topology{}
@@ -200,15 +202,11 @@ func runApply(cmd *cobra.Command, args []string) error {
 
 	ns := deployment.PlatformNamespace(cfg)
 
-	tenantOwned, err := TenantOwnedServices()
+	g, err := newGenerator(dir, nil)
 	if err != nil {
-		return fmt.Errorf("reading tenant-owned services from registry: %w", err)
+		return err
 	}
-	pinnedTenant, err := PinnedTenantServices()
-	if err != nil {
-		return fmt.Errorf("reading pinned-tenant services from registry: %w", err)
-	}
-	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant).WithKernelConfig(kernel)
+	g = g.WithKernelConfig(kernel)
 	charts, err := g.Generate(cfg, 0, false)
 	if err != nil {
 		return err
@@ -421,6 +419,16 @@ func runSetMode(cmd *cobra.Command, args []string) error {
 }
 
 // --- helpers ---
+
+// shellLocalImages lets the shell running the generate or apply CLI set the
+// image registry with SCHEMATIC_LOCAL_IMAGES, as before local_images existed,
+// when the config does not set it. The in-cluster operator never reads it: its
+// pod carries no configuration env (#17).
+func shellLocalImages(cfg *protoOperator.Config) {
+	if cfg.GetLocalImages() == "" {
+		cfg.LocalImages = os.Getenv("SCHEMATIC_LOCAL_IMAGES")
+	}
+}
 
 func resolveConfigDirAuto() string {
 	return ResolveConfigDirSmart()

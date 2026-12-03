@@ -12,14 +12,50 @@ the looper then marks it `promoted` or `declined` here with the date.
   0.3 will meet the same thing the first time a dependency's contract moves under it. A pin per line belongs in
   tacplus (`tacplus.lock` recording the contracts' and the registry's versions); it is a feature there, awaiting
   design and Jody.
-- **Mount each pod's bootstrap at 2.8's fixed path now that services build on 2.8** (2026-12-02, #75, #17): the
-  operator's build moved to tacplus 2.8 because its dependencies did (opa, redo, llmproxy and coop are on 2.8). 2.8's
-  chassis reads its bootstrap from `/etc/tacplus/bootstrap.yaml` (or `-c`), no longer `BOOTSTRAP_CONFIG`
-  (tacplus-dev/tacplus#262, tacplus#1057), yet the chart still hands every pod `BOOTSTRAP_CONFIG` alone
-  (`pkg/helm/generator.go`). A service image built on 2.8 that the operator renders would boot without its config.
-  #17 (PR #68) plans that move "once the services build on a tacplus with #262": that time has come, so #17's
-  `BOOTSTRAP_CONFIG` row is due now, not later. Until then, mounting the bootstrap at the fixed path too (as coop#28
-  does for its pigeons) keeps both lines booting.
+- **Service secrets in a service's Config move to its Secrets message** (2026-11-01, #17): oauth's providers carry
+  `client_secret` on `oauth.Config`, so a sign-in secret travels in kernel's
+  combined config seed, the leak `serviceSpec.SecretEnvVars` exists to prevent, and sits in the uni-config's committed
+  part instead of under `secrets`. Moving them to `oauth.Secrets` (tacplus-dev/oauth) puts every secret of a
+  deployment under `secrets` and lets validate refuse one anywhere else.
+- **Retire the bundle path** (2026-11-01, #17): `build`, `bundle expand|pack` and `apply --bundle` are a second way to
+  hand the operator a deployment, which the uni-config replaces; a bundle carries no service secrets. Drop them once no
+  deployment uses them.
+- **The operator's image pull secret leaves helm values** (2026-11-01, #17): the operator chart's `registryToken` value
+  renders the `gitlab-registry` Secret from a helm value, so the token sits in the release record. The pipeline could
+  apply that pull secret with the uni-config instead, or the image move off the private registry (#8) makes it moot.
+- **tacplus: a dotted proto package breaks Go generation** (2026-11-01, #17): `package operator.v1;` fails in goimports
+  (`helpers.go: expected ';', found '.'`) because the Go package is named after the proto package verbatim, so the
+  uni-config's package is `operatorv1`. Worth a tacplus bug if versioned packages (`x.v1`) are to be the convention.
+- **Type the uni-config's operator part once operator.Config holds no secret types** (2026-12-01, #17):
+  `UniConfig.operator` is operator.yaml's text, not `operator.Config`, because tacplus's sensitive-name gate walks
+  every message a `Redact<T>` reaches and `operator.Config` holds the PKI (`key.Key.base64`), the oauth providers
+  (`oauth.ClusterOAuthProvider.client_secret`) and the operator's own secret fields, which another package would have
+  to annotate. Once the PKI and those secrets leave `operator.Config` (crypto.yaml is already `secrets.crypto`), the
+  field can be the typed message in an `operatorv2`, or the gate could stop at a field marked `(spec.not_sensitive)`
+  (a tacplus feature).
+- **Tenant existence from the registry, not operator.yaml** (2026-12-01, #17): the uni-config holds no tenant's
+  configuration, but `operator.tenants` and `operator.tenant_ids` still list the tenants and their tids, which the
+  operator renders into kernel's bootstrap tenants and namespaces. The re-scope on #17 (tacplus-dev/roadmap
+  `decisions/skipper-and-admiral-2026-11-01.md`, 2026-11-19 addenda) makes tenant existence a record in the system
+  tenant's Stratum (tacplus-dev/kernel#69), written by the operator when a tenant is approved: reading it from there
+  would take the last tenant data out of the deployment's document. A feature: design and Jody's approval first.
+- **Each service's memory budget in the uni-config** (2026-12-01, #17): `JDK_JAVA_OPTIONS` and `GOMEMLIMIT` are
+  sized in the operator's code (`serviceSpec.GoMemLimit`, `javaOptsEnv`), a default the uni-config does not show.
+  Jody (2026-11-01): runtime knobs go in the uni-config per service, a typed field where one fits. A per-service
+  memory budget in `operator.Config` that the operator turns into those variables would make them traceable;
+  `TestEveryPodEnvVarTracesToTheUniConfig` lists them as "not yet" until then.
+- **Drop the chassis env once every service image is built on tacplus 2.8** (2026-12-02, #17, #75): tacplus#262 (in
+  2.7 and later) gave every chassis the fixed `/etc/tacplus/bootstrap.yaml`, `SECRETS_PATH` (`/etc/tacplus/secrets.yaml`)
+  and `Config.k8s_token_file`. The operator builds on 2.8 and writes its own bootstrap at the fixed path (#75), and every
+  pod the chart renders now has its bootstrap there as well as at `BOOTSTRAP_CONFIG` (#17), so an image built on either
+  line boots. Once every image the fleet runs is built on 2.8, the chart drops `BOOTSTRAP_CONFIG`, mounts each
+  service's `<svc>-secrets` at `SECRETS_PATH` in place of the `PROTO_SERVICES_*_SECRETS_*` env, and writes
+  `k8s_token_file` into every config in place of `KERNEL_K8S_TOKEN_FILE`. `KERNEL_K8S_TOKEN_AUDIENCE` is kernel's own
+  read (tacplus-dev/kernel#93), and `POD_NAME`, `NODE_NAME` and `HOSTNAME` are the chassis' pod identity
+  (tacplus-dev/tacplus#1061): each goes when its reader takes config.
+- **Uni-config size limits** (2026-11-01, #17): `UniConfig.services` and `opa_policies` values get tacplus's default
+  32768-byte cap per value; a large `kernel.yaml` (many delegates) or policy file would be refused by validate. Raise it
+  with an explicit per-value bound if a deployment comes near.
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes
