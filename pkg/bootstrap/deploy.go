@@ -456,12 +456,9 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 
 	// The operator's own bootstrap config — same construction as every other
 	// service's, so there is exactly one way a kernel endpoint is computed.
-	// Its identity presents the kernel token its chart projects; tacplus 2.8's
-	// chassis reads that path from k8s_token_file, not KERNEL_K8S_TOKEN_FILE
-	// (tacplus#262, #75).
-	operatorBootstrapYAML, err := buildSvc("operator", func(fields map[string]any) {
-		fields["k8s_token_file"] = helm.KernelServiceTokenFile
-	})
+	// Its identity presents the kernel token its chart projects, named in
+	// k8s_token_file as every service's is (BuildBackendFields, #75).
+	operatorBootstrapYAML, err := buildSvc("operator", nil)
 	if err != nil {
 		return nil, err
 	}
