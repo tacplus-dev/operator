@@ -1,0 +1,5 @@
+the local build of operator 8c9cddd, the gates full on base 2331346, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/operator/runs/20261203T015056Z-issue-73/builds/20261203T015214Z-45414097.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: kernel#2 14c09b5, fleet-seatrials#117 802c215
+[2026-12-03T02:02:16Z] waiting for the local build's verdict: running since 10m
+it took build slot 2 of 2 after 1088s waiting
+verdict: success: the gates full passed
