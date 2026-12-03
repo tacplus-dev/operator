@@ -19,14 +19,16 @@ the looper then marks it `promoted` or `declined` here with the date.
   0.3 will meet the same thing the first time a dependency's contract moves under it. A pin per line belongs in
   tacplus (`tacplus.lock` recording the contracts' and the registry's versions); it is a feature there, awaiting
   design and Jody.
-- **Mount each pod's bootstrap at 2.8's fixed path now that services build on 2.8** (2026-12-02, #75, #17): the
-  operator's build moved to tacplus 2.8 because its dependencies did (opa, redo, llmproxy and coop are on 2.8). 2.8's
-  chassis reads its bootstrap from `/etc/tacplus/bootstrap.yaml` (or `-c`), no longer `BOOTSTRAP_CONFIG`
-  (tacplus-dev/tacplus#262, tacplus#1057), yet the chart still hands every pod `BOOTSTRAP_CONFIG` alone
-  (`pkg/helm/generator.go`). A service image built on 2.8 that the operator renders would boot without its config.
-  #17 (PR #68) plans that move "once the services build on a tacplus with #262": that time has come, so #17's
-  `BOOTSTRAP_CONFIG` row is due now, not later. Until then, mounting the bootstrap at the fixed path too (as coop#28
-  does for its pigeons) keeps both lines booting.
+- **Retire `BOOTSTRAP_CONFIG` and `KERNEL_K8S_TOKEN_FILE`, and deliver secrets at 2.8's `SECRETS_PATH`** (2026-12-02,
+  #78, #75, #17): 2.8's chassis reads its bootstrap from `/etc/tacplus/bootstrap.yaml` and its kernel token's path from
+  `k8s_token_file` (tacplus-dev/tacplus#262). Since #78 every service pod has its bootstrap at that path as well as at
+  the one `BOOTSTRAP_CONFIG` names, and every service bootstrap names its token in `k8s_token_file`, so images built on
+  2.6 and on 2.8 both boot (fleet-seatrials#115). Left for #17's uni-config move: drop both env vars once no service
+  image the operator renders is generated before 2.7; and deliver each service's secret inputs (`SecretEnvVars`, today
+  env from the `<svc>-pipeline-secrets` Secret) as the file 2.8 reads them from, `/etc/tacplus/secrets.yaml`
+  (`grpcconfig`'s `SECRETS_PATH`, "never from the environment"), before any service the operator renders declares
+  one on 2.8. `deploymentTmpl` in `pkg/helm/generator.go` is unused (the Deployment path writes its YAML directly) and
+  still sets `BOOTSTRAP_CONFIG` alone: delete it.
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes
