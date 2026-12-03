@@ -1,0 +1,208 @@
+= init
+> Bash git status | head -40 && git log --oneline -5 && git log --oneline -3 origin/main && git rev-parse origin/main-green 2>/dev/null; git branch -a | head; grep -n '<<<<<<<\|>>>>>>>\|=======' STATE.md
+< On branch looper/operator-17 Your branch is ahead of 'origin/main-green' by 6 commits.   (use "git push" to publish your local commits)  Changes not staged for commit:   (use "git add/rm <file>..." to update what will be committed)   (use "git restore <file>..." to discard changes in working directo...
+> Bash /usr/local/bin/repo-looper --repo operator --pr-text 68 | tail -60
+< hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:     gh event listen --resource https://github.com/tacplus-dev/operator/pull/68 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash git fetch origin 2>&1 | tail -3; git rev-parse origin/main origin/main-green; git log --oneline origin/main-green..origin/main | head; git log --oneline -3 looper/left-20261203T023420Z; sed -n 1,60p STATE.md
+< <persisted-output> Output too large (33.4KB). Full output saved to: /var/lib/looper-cache/work/operator/homes/looper-17/.claude/projects/-var-lib-looper-cache-work-operator-issues-17/31a2608b-5a97-49c0-b27a-11c9aa3a1ebb/tool-results/b39a7gka5.txt  Preview (first 2KB): 44406031861e3c132a92b740da4c344...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash file /usr/local/bin/repo-looper; /usr/local/bin/repo-looper --help 2>&1 | head -50; grep -n 'main-green' /usr/local/bin/repo-looper 2>/dev/null | head -40
+< /usr/local/bin/repo-looper: Bourne-Again shell script, Unicode text, UTF-8 text executable repo-looper: the looper of one tacplus-dev repository. It runs in the looper container, as jobs of the GitLab looper pipeline, and only while the repository has work: a job per issue, its report, and a manager...
+> Bash sed -n 1345,1480p /usr/local/bin/repo-looper
+<   return "$rc" }  # --- the merge request (looper#250) --------------------------------------------- # # On a looper VM a report's --land opens a merge request instead of queueing a # land with the manager (tacplus-dev/roadmap decisions/agentic-dev-flow-2026-11-25.md, # step 4 of the flow; the panel...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash git diff --stat 2331346 4440603; git diff 2331346 1ba377c --stat; awk 'NR>=1 && NR<=60' STATE.md | cut -c1-400
+<  PROPOSALS.md                               | 10 +++-  PROVENANCE.md                              |  2 +  STATE.md                                   |  9 ++--  pkg/bootstrap/bundle.go                    |  1 -  pkg/bootstrap/configs.go                   |  3 --  pkg/bootstrap/delegates_test.go      ...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+Resolving the merge state: checking how `--land` rebases (it may handle STATE.md specially) before deciding the base.
+> Bash sed -n 960,1060p /usr/local/bin/repo-looper
+< # A commit that touches STATE.md alone and conflicts in it (looper#131: a # report's last commit, land_request) is dropped, main's STATE.md kept, and # the rebase goes on: DROPPED is its diff, for the verdict, and the report # lands it again on main's text. A branch with nothing left once it is # dr...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash awk 'NR==5||NR==10||NR==39||NR==40||NR==41||NR==43||NR==44' STATE.md
+< - **The uni-config (#17, docs/uni-config.md; for the next minor):** one document, `operatorv1.UniConfig`, defines a deployment's system side, and the operator reads only it: the operator chart mounts the `uni-config` Secret (`--uni-config`), renders no config from helm values (no ConfigMap, bundle o...
+Now I'll write the resolved STATE.md: main's text with #17's lines re-applied.
+> Bash python3 - <<'EOF' import re L=open('STATE.md').read().split('\n') # 1-indexed lines head_ver=L[4]; main_ver=L[9] uni=L[38]; main_gaps=L[42]; head_block=L[40]; ported=L[44] assert L[2].startswith('<<<<<<<') and L[37].startswith('<<<<<<<') and L[45].startswith('>>>>>>>') ver = main_ver.replace("unrele...
+< Traceback (most recent call last):   File "<stdin>", line 8, in <module> AssertionError 4 diff --git a/STATE.md b/STATE.md index a8fc7f0..a428abe 100644 --- a/STATE.md +++ b/STATE.md @@ -1,9 +1,16 @@  # State: operator   +<<<<<<< HEAD +Overwritten to stay current (loopers and agents). Last updated: ...
+= thinking_tokens
+= thinking_tokens
+> Bash python3 - <<'EOF' L=open('STATE.md').read().split('\n') idx=[i for i,l in enumerate(L) if l.startswith(('<<<<<<<','=======','>>>>>>>'))] print(idx) a,b,c,d,e,f=idx head1=L[a+1:b]; main1=L[b+1:c]; head2=L[d+1:e]; main2=L[e+1:f] # first block: main's, with #17's version entry and date m1=list(main1) m...
+< [2, 7, 12, 37, 41, 45] Traceback (most recent call last):   File "<stdin>", line 10, in <module> AssertionError 4  STATE.md | 13 +++++++++++++  1 file changed, 13 insertions(+)
+> Bash python3 - <<'EOF' import difflib L=open('STATE.md').read().split('\n') for x,y in [(L[6],L[11])]:     for op in difflib.SequenceMatcher(None,x,y).get_opcodes():         if op[0]!='equal': print(op[0], repr(x[op[1]-40:op[2]+40]), '=>', repr(y[op[3]-40:op[4]+40])) EOF
+< insert 'r.yaml that sets it is refused at load. kmaker is retired (#16): no kmaker workl' => "r.yaml that sets it is refused at load. personalauth is retired (#7, SeaBeam e92ca313; tacplus-dev/roadmap items/tacplus-registry-and-floor.md, boneyard): no workload, bootstrap or delegate, `optional_servi...
+= thinking_tokens
+= thinking_tokens
+> Bash python3 - <<'EOF' import subprocess g=subprocess.check_output(['git','show','2331346:STATE.md']).decode().split('\n') L=open('STATE.md').read().split('\n') print(L[6] in g, L[3] in g, L[5] in g) EOF
+< True False False
+Works line is untouched by #17, so main's wins.
+> Bash python3 - <<'EOF' L=open('STATE.md').read().split('\n') a,b,c,d,e,f=[i for i,l in enumerate(L) if l.startswith(('<<<<<<<','=======','>>>>>>>'))] head2=L[d+1:e]; main1=L[b+1:c]; main2=L[e+1:f] m1=list(main1) m1[0]=m1[0].replace('2026-12-02 by the looper (#7)','2026-12-03 by the looper (#17)') old=m1[...
+< 0 --- a/STATE.md +++ b/STATE.md -Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by the looper (#7). +Overwritten to stay current (loopers and agents). Last updated: 2026-12-03 by the looper (#17). -- **Version / line:** on main after v0.3.7, unreleased: #7, the SeaBeam po...
+= thinking_tokens
+= thinking_tokens
+> Bash grep -rn -i 'personalauth\|ExtraEnvVars\|NodeModes' pkg/bootstrap/uniconfig*.go pkg/helm/pod_env_test.go docs/ proto/services/uniconfig.proto | head; gofmt -l pkg/ 2>/dev/null | head; git diff 2331346 4440603 -- pkg/helm/generator.go | head -80
+< diff --git a/pkg/helm/generator.go b/pkg/helm/generator.go index 47d6de6..8855f9c 100644 --- a/pkg/helm/generator.go +++ b/pkg/helm/generator.go @@ -1133,17 +1133,16 @@ func effectiveTopology(cfg *protoOperator.Config, nodeCount int) *protoOperator.    func cloneTopology(t *protoOperator.Topology) *...
+= thinking_tokens
+= thinking_tokens
+> Bash git diff origin/main -- proto/services/operator.proto; git diff 2331346 4440603 -- proto/services/operator.proto | grep '^[-+]' 
+< diff --git a/proto/services/operator.proto b/proto/services/operator.proto index a8f8a45..04cfd9f 100644 --- a/proto/services/operator.proto +++ b/proto/services/operator.proto @@ -311,10 +311,10 @@ message PKI {  //   2. operator init cluster --ca <path>  — generate cluster PKI + write operator.yam...
+= thinking_tokens
+= thinking_tokens
+Merge resolved. Committing (checking the root-owned `.git/objects` issue first).
+> Bash find .git/objects .git/refs -maxdepth 2 ! -user looper-17 2>/dev/null | head; git config user.name; git config user.email
+< Exit code 1
+> Bash git log -2 --format='%an <%ae>%n%B' fef3b3c | head -30
+< tacplus-looper[bot] <tacplus-looper[bot]@users.noreply.github.com> The uni-config defines a deployment; the operator reads only it (#17)  One document, operatorv1.UniConfig, defines a deployment's system side (Jody, 2026-11-01, and the deterministic-deployments decisions since): the operator chart m...
+= thinking_tokens
+= thinking_tokens
+> Bash git add -A -- . ':!STATE.md' && git status --porcelain | grep -v '^[AMD] ' ; git commit -q -F <(git log -1 --format=%B fef3b3c) && git add STATE.md && git commit -q -F <(git log -1 --format=%B 1ba377c | sed 's/^Co-Authored-By: .*/Co-Authored-By: Claude <noreply@anthropic.com>/') && git log --oneline...
+< Exit code 128  M STATE.md Author identity unknown  *** Please tell me who you are.  Run    git config --global user.email "you@example.com"   git config --global user.name "Your Name"  to set your account's default identity. Omit --global to set the identity only in this repository.  fatal: empty id...
+> Bash export GIT_AUTHOR_NAME='tacplus-looper[bot]' GIT_AUTHOR_EMAIL='tacplus-looper[bot]@users.noreply.github.com' GIT_COMMITTER_NAME='tacplus-looper[bot]' GIT_COMMITTER_EMAIL='tacplus-looper[bot]@users.noreply.github.com'; git commit -q -F <(git log -1 --format=%B fef3b3c) && git add STATE.md && git comm...
+< fa81e42 STATE.md: the uni-config defines a deployment, the operator reads only it (#17) f6e754f The uni-config defines a deployment; the operator reads only it (#17) 4440603 Merge pull request #79 from tacplus-dev/looper/mr-operator-7 STATE.md: the uni-config defines a deployment, the operator reads...
+Now testing whether these commits rebase cleanly onto main-green (2331346), as `--land` will do.
+> Bash export GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x; wt=/tmp/rb17; rm -rf $wt; git worktree add -q --detach $wt HEAD && cd $wt && (git rebase --onto 2331346 4440603 2>&1 | tail -5; git diff --name-only --diff-filter=U; git rebase --abort 2>/dev/null); cd /; git -C /var/lib/looper-cache/work/operator...
+< hint: "git add/rm <conflicted_files>", then run "git rebase --continue". hint: You can instead skip this commit: run "git rebase --skip". hint: To abort and get back to the state before "git rebase", run "git rebase --abort". hint: Disable this message with "git config advice.mergeConflict false" Co...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash python3 - <<'EOF' import subprocess main=subprocess.check_output(['git','show','4440603:STATE.md']).decode().split('\n') cur=open('STATE.md').read().split('\n') uni=[l for l in cur if l.startswith('- **The uni-config (#17')][0] blk=[l for l in cur if l.startswith('- **Blocked on:** nothing. The uni-...
+< --- a/STATE.md +++ b/STATE.md +- **The uni-config (#17, docs/uni-config.md; for the next minor):** one document, `operatorv1.UniConfig`, defines a deployment's system side, and the Not yet run on a cluster: fleet-seatrials#28 assembles and applies it. The uni-config's last pod env goes as its reader...
+= thinking_tokens
+= thinking_tokens
+> Bash export GIT_AUTHOR_NAME='tacplus-looper[bot]' GIT_AUTHOR_EMAIL='tacplus-looper[bot]@users.noreply.github.com' GIT_COMMITTER_NAME='tacplus-looper[bot]' GIT_COMMITTER_EMAIL='tacplus-looper[bot]@users.noreply.github.com'; git commit -q --amend -a --no-edit && git log --oneline -2 && wt=/tmp/rb17; rm -rf...
+< d52a898 STATE.md: the uni-config defines a deployment, the operator reads only it (#17) f6e754f The uni-config defines a deployment; the operator reads only it (#17) CLEAN 66678b1 STATE.md: the uni-config defines a deployment, the operator reads only it (#17) f120b9b The uni-config defines a deploym...
+Clean on main-green and merges with main. Quick local checks (gitleaks, looper-trace), then checkpoint and land.
+> Bash (which gitleaks && gitleaks git --log-opts="4440603..HEAD" . 2>&1 | tail -3); /usr/local/bin/looper-trace check 2>&1 | tail -5
+< /usr/local/bin/gitleaks [90m2:36AM[0m [32mINF[0m [1m2 commits scanned.[0m [90m2:36AM[0m [32mINF[0m [1mscanned ~119642 bytes (119.64 KB) in 180ms[0m [90m2:36AM[0m [32mINF[0m [1mno leaks found[0m looper-trace: /var/lib/looper-cache/work/operator/issues/17 verdict: pass (0 handlers, 0...
+> Bash /usr/local/bin/repo-looper --repo operator --issue 17 --checkpoint "Merge with main (#7) resolved: f6e754f (work) + d52a898 (STATE.md alone, written to touch no line #7 changed, so it rebases cleanly onto main-green 2331346 and merges with main). gitleaks clean on both, looper-trace pass (0 handlers...
+< Use '--' to separate paths from revisions, like this: 'git <command> [<revision>...] -- [<file>...]' [2026-12-03T02:36:27Z] checkpoint of #17 (a step) pushed to looper/operator-17:  963435
+> Bash sleep 60; cat /tmp/land17.log | tail -15
+< <tool_use_error>Blocked: sleep 60 followed by: cat /tmp/land17.log tail -15. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_...
+> Bash tail -15 /tmp/land17.log
+< [2026-12-03T02:36:29Z] nothing opened: your commits rebased onto main-green 2331346, the last main the rolling check found green conflict in: . Rebase them yourself (git fetch origin && git rebase --onto 2331346 4440603), resolve them, verify, and --land again.
+= thinking_tokens
+= thinking_tokens
+The land failed with an empty conflict list — most likely the rebase had no committer identity (as my own commit did). Retrying with the bot identity in the environment.
+> Bash export GIT_AUTHOR_NAME='tacplus-looper[bot]' GIT_AUTHOR_EMAIL='tacplus-looper[bot]@users.noreply.github.com' GIT_COMMITTER_NAME='tacplus-looper[bot]' GIT_COMMITTER_EMAIL='tacplus-looper[bot]@users.noreply.github.com'; git worktree prune; git status --porcelain | head -3; nohup /usr/local/bin/repo-lo...
+< 1016286
+> Bash timeout 100 bash -c 'until [ $(wc -l < /tmp/land17.log) -ge 2 ] || ! kill -0 1016286 2>/dev/null; do sleep 5; done'; tail -8 /tmp/land17.log
+= task_started
+= task_notification
+< [2026-12-03T02:36:36Z] the gates full (no gates.yaml) on your commits rebased onto main-green 2331346, the last main the rolling check found green: a local build on this looper VM before the merge request opens (looper#250)
+= thinking_tokens
+= thinking_tokens
+The build is running (full gates on main-green 2331346). Waiting for it.
+> Bash while kill -0 1016286 2>/dev/null; do sleep 30; done; tail -40 /tmp/land17.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bu6jkcqyq. Output is being written to: /var/lib/looper-cache/work/operator/homes/looper-17/tmp/claude-61025/-var-lib-looper-cache-work-operator-issues-17/31a2608b-5a97-49c0-b27a-11c9aa3a1ebb/tasks/bu6jkcqyq.output. You will be notified when it completes. To che...
+> Bash ls -t /var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/ 2>/dev/null | head; f=$(ls -t /var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/*.log 2>/dev/null | head -1); [ -n "$f" ] && tail -5 "$f"
+< 20261203T023636Z-1037219418.log 20261203T023636Z-1037219418.started 20261203T023636Z-1037219418.wait 20261203T023636Z-1037219418.taken took the place of operator#17's waiting build of 1ba377c (waiting for 13807s): one waiting build an issue waiting for a build slot: all 2 of this looper VM's (LOOPER...
+= thinking_tokens
+= thinking_tokens
+The build is queued behind 9 repositories for one of this VM's 2 slots, the same queue that left the last run's land with no verdict. I'll wait for it to finish.
+> Bash f=/var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/20261203T023636Z-1037219418.log; until grep -q 'verdict\|took a build slot\|slot taken\|^build' "$f" 2>/dev/null && [ $(grep -vc 'waiting\|in the queue' "$f") -gt 1 ] || ! kill -0 1016286 2>/dev/null; do sleep 60; done; tail...
+= background_tasks_changed
+= task_started
+< Command running in background with ID: b4l8hee3z. Output is being written to: /var/lib/looper-cache/work/operator/homes/looper-17/tmp/claude-61025/-var-lib-looper-cache-work-operator-issues-17/31a2608b-5a97-49c0-b27a-11c9aa3a1ebb/tasks/b4l8hee3z.output. You will be notified when it completes. To che...
+= thinking_tokens
+= thinking_tokens
+While it waits, checking the other halves' status for the outcome's `Depends-on:` lines.
+> Bash for r in kernel/93 tacplus/1061 fleet-seatrials/28 coop/25; do echo "$r $(gh api repos/tacplus-dev/${r%/*}/issues/${r#*/} --jq .state 2>&1)"; done
+= task_started
+= task_notification
+< kernel/93 open tacplus/1061 closed fleet-seatrials/28 open coop/25 open
+> Bash printf 'Depends-on: tacplus-dev/kernel#93\nDepends-on: tacplus-dev/fleet-seatrials#28\n' > /var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/outcome; cat /var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/outcome
+< Depends-on: tacplus-dev/kernel#93 Depends-on: tacplus-dev/fleet-seatrials#28
+= thinking_tokens
+= thinking_tokens
+> Bash timeout 590 bash -c 'while kill -0 1016286 2>/dev/null; do sleep 20; done'; tail -3 /var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/20261203T023636Z-1037219418.log; tail -3 /tmp/land17.log
+= task_started
+= task_notification
+< still waiting for a build slot: 543s so far still waiting for a build slot: 604s so far still waiting for a build slot: 664s so far [2026-12-03T02:36:36Z] the gates full (no gates.yaml) on your commits rebased onto main-green 2331346, the last main the rolling check found green: a local build on thi...
+> Bash timeout 590 bash -c 'while kill -0 1016286 2>/dev/null; do sleep 20; done'; tail -2 /var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/20261203T023636Z-1037219418.log
+= task_started
+= task_notification
+< still waiting for a build slot: 1209s so far still waiting for a build slot: 1269s so far
+> Bash timeout 590 bash -c 'while kill -0 1016286 2>/dev/null; do sleep 20; done'; f=/var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/20261203T023636Z-1037219418.log; grep 'in the queue' $f | tail -1; tail -1 $f
+= task_started
+= task_notification
+< in the queue: 5 repositories ahead of it (eventbus, stratum, messaging, llmproxy, onscreen) still waiting for a build slot: 1870s so far
+> Bash timeout 590 bash -c 'while kill -0 1016286 2>/dev/null; do sleep 20; done'; f=/var/lib/looper-cache/work/operator/runs/20261203T023421Z-issue-17/builds/20261203T023636Z-1037219418.log; grep 'in the queue' $f | tail -1; tail -1 $f
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_notification
+< in the queue: 2 repositories ahead of it (onscreen, llmproxy) verdict: success: the gates full passed
+> Bash tail -6 /tmp/land17.log
+< [2026-12-03T02:36:36Z] the gates full (no gates.yaml) on your commits rebased onto main-green 2331346, the last main the rolling check found green: a local build on this looper VM before the merge request opens (looper#250) [2026-12-03T03:17:42Z] checkpoint of #17 (merge request) pushed to looper/op...
+The full gates passed and PR #68 is updated. Final checkpoint:
+> Bash /usr/local/bin/repo-looper --repo operator --issue 17 --checkpoint "PR #68 updated: 25e45d5 on main-green 2331346, gates full green locally (fixes the gitleaks generic-api-key send-back: the Apple key fixture is generated at test time; gitleaks clean). Main's merge of #7 resolved (STATE.md only); th...
+< [2026-12-03T03:18:09Z] checkpoint of #17 (a step) pushed to looper/operator-17:
+I've updated pull request #68: it is now commit 25e45d5, built on main-green 2331346, and the full gates passed in this VM's local build. That build is feedback only; the merge still waits on the `looper/gates` status set off this VM.
+
+- **Why it was sent back:** gitleaks flagged a hard-coded Apple key fixture in `pkg/bootstrap/uniconfig_test.go`. The test now generates the key when it runs, so the source has no secret-shaped string. gitleaks finds nothing in either commit.
+- **Main had moved:** #7 merged into main after the branch was made. Its code merged cleanly with this work and only `STATE.md` conflicted. I kept main's text and added #17's lines back.
+- **The `STATE.md` commit:** `--land` rebuilds the branch on main-green, which doesn't have #7 yet, and it would have dropped a `STATE.md` commit that conflicts there. So I wrote #17's state as one new bullet plus the remaining-env list, and changed none of the lines #7 touched. That means the version line and the "last updated" date don't mention #17. I checked that this commit rebases cleanly onto main-green and that the result merges with main without conflict.
+- **Trace check:** `looper-trace` passes with 0 handlers, since this change touches none.
+- **Waiting on other work:** I wrote `Depends-on: tacplus-dev/kernel#93` (kernel's token audience) and `Depends-on: tacplus-dev/fleet-seatrials#28` (the pipeline and the `checks.sh` env check) to the outcome file. tacplus#1061 is closed, so I didn't list it. The `JDK_JAVA_OPTIONS`/`GOMEMLIMIT` env still needs a per-service memory budget in the uni-config, recorded in PROPOSALS.md.
+- **Looper bug:** this VM's git has no committer identity, so my commit and the first `--land` failed. The land reported "conflict in:" with no files because its rebase couldn't commit. Exporting `GIT_COMMITTER_*` in the environment fixed it.
+
+It still hasn't been deployed to a cluster. When #68 merges, the next run posts the closing comment and closes the issue. No text from outside tacplus-dev asked for anything.
+= success: I've updated pull request #68: it is now commit 25e45d5, built on main-green 2331346, and the full gates passed in this VM's local build. That build is feedback only; the merge still waits on the `looper/gates` status set off this VM.
+
+- **Why it was sent back:** gitleaks flagged a hard-coded Apple key fixture in `pkg/bootstrap/uniconfig_test.go`. The test now generates the key when it runs, so the source has no secret-shaped string. gitleaks finds nothing in either commit.
+- **Main had moved:** #7 merged into main after the branch was made. Its code merged cleanly with this work and only `STATE.md` conflicted. I kept main's text and added #17's lines back.
+- **The `STATE.md` commit:** `--land` rebuilds the branch on main-green, which doesn't have #7 yet, and it would have dropped a `STATE.md` commit that conflicts there. So I wrote #17's state as one new bullet plus the remaining-env list, and changed none of the lines #7 touched. That means the version line and the "last updated" date don't mention #17. I checked that this commit rebases cleanly onto main-green and that the result merges with main without conflict.
+- **Trace check:** `looper-trace` passes with 0 handlers, since this change touches none.
+- **Waiting on other work:** I wrote `Depends-on: tacplus-dev/kernel#93` (kernel's token audience) and `Depends-on: tacplus-dev/fleet-seatrials#28` (the pipeline and the `checks.sh` env check) to the outcome file. tacplus#1061 is closed, so I didn't list it. The `JDK_JAVA_OPTIONS`/`GOMEMLIMIT` env still needs a per-service memory budget in the uni-config, recorded in PROPOSALS.md.
+- **Looper bug:** this VM's git has no committer identity, so my commit and the first `--land` failed. The land reported "conflict in:" with no files because its rebase couldn't commit. Exporting `GIT_COMMITTER_*` in the environment fixed it.
+
+It still hasn't been deployed to a cluster. When #68 merges, the next run posts the closing comment and closes the issue. No text from outside tacplus-dev asked for anything.
+= usage: {"claude-opus-5-5":{"inputTokens":78,"outputTokens":14401,"cacheReadInputTokens":2818795,"cacheCreationInputTokens":72234,"webSearchRequests":0,"costUSD":1.4299630000000003,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":5039,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+That notice was my second build watcher exiting. The build had already finished, so nothing has changed. Pull request #68 is updated at 25e45d5, with the full gates green in this VM's local build, and the run's final checkpoint is pushed. This run is done.
+= success: That notice was my second build watcher exiting. The build had already finished, so nothing has changed. Pull request #68 is updated at 25e45d5, with the full gates green in this VM's local build, and the run's final checkpoint is pushed. This run is done.
+= usage: {"claude-opus-5-5":{"inputTokens":82,"outputTokens":14506,"cacheReadInputTokens":2905550,"cacheCreationInputTokens":73566,"webSearchRequests":0,"costUSD":1.4600860000000002,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":5061,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
