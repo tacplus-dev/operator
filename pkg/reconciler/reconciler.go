@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -804,7 +805,7 @@ func (r *Reconciler) removeKernelHotfixDrift(ctx context.Context, ns string) err
 //     policy so its pods keep running, and the Helm upgrade recreates it and
 //     re-adopts them.
 func (r *Reconciler) reconcileImmutableStatefulSetFields(ctx context.Context, ns string, ch *helmchart.Chart, vals map[string]interface{}) error {
-	desired, err := renderStatefulSets(ch, ns, vals)
+	desired, err := renderStatefulSetsByNamespace(ch, ns, vals)
 	if err != nil {
 		return fmt.Errorf("rendering chart statefulsets: %w", err)
 	}
@@ -812,17 +813,42 @@ func (r *Reconciler) reconcileImmutableStatefulSetFields(ctx context.Context, ns
 		return nil
 	}
 
-	var liveList appsv1.StatefulSetList
-	if err := r.client.List(ctx, &liveList, &client.ListOptions{Namespace: ns}); err != nil {
-		return fmt.Errorf("listing statefulsets: %w", err)
+	// Each StatefulSet is read where the chart renders it: the platform
+	// namespace, or a tenant's for a tenant's instance (stratum-<tenant>, #82),
+	// and no other namespace. The manager's cache holds the operator's
+	// namespaces only, not a tenant's: a tenant namespace is read from the API
+	// server, as reportKeptClaims does.
+	tenantReader := r.apiReader
+	if tenantReader == nil {
+		tenantReader = r.client
+	}
+	type liveSet struct {
+		st     *appsv1.StatefulSet
+		reader client.Reader
+	}
+	var lives []liveSet
+	for _, stNs := range sortedKeys(desired) {
+		var reader client.Reader = r.client
+		if stNs != ns {
+			reader = tenantReader
+		}
+		var liveList appsv1.StatefulSetList
+		if err := reader.List(ctx, &liveList, &client.ListOptions{Namespace: stNs}); err != nil {
+			return fmt.Errorf("listing statefulsets in %s: %w", stNs, err)
+		}
+		for i := range liveList.Items {
+			lives = append(lives, liveSet{&liveList.Items[i], reader})
+		}
 	}
 
-	for i := range liveList.Items {
-		live := &liveList.Items[i]
-		want := desired[live.Name]
+	for _, l := range lives {
+		live := l.st
+		want := desired[live.Namespace][live.Name]
 		if want == nil {
 			continue
 		}
+		// Helm annotates every object of the release with the release's
+		// namespace, the platform's, wherever the object runs.
 		if live.Annotations[helmReleaseNameAnnotation] != releaseName || live.Annotations[helmReleaseNamespaceAnnotation] != ns {
 			continue
 		}
@@ -833,7 +859,7 @@ func (r *Reconciler) reconcileImmutableStatefulSetFields(ctx context.Context, ns
 		}
 
 		if len(grown) > 0 {
-			r.expandStatefulSetPVCs(ctx, live, grown)
+			r.expandStatefulSetPVCs(ctx, l.reader, live, grown)
 		}
 
 		fields := forbidden
@@ -843,12 +869,12 @@ func (r *Reconciler) reconcileImmutableStatefulSetFields(ctx context.Context, ns
 			}
 		}
 		r.log.Warn("recreating StatefulSet: the chart changes fields Kubernetes forbids patching; deleting with orphaned pods so the helm upgrade recreates it",
-			zap.String("namespace", ns),
+			zap.String("namespace", live.Namespace),
 			zap.String("name", live.Name),
 			zap.Strings("fields", fields),
 		)
 		if err := r.client.Delete(ctx, live, client.PropagationPolicy(metav1.DeletePropagationOrphan)); err != nil {
-			return fmt.Errorf("orphan-deleting statefulset %s: %w", live.Name, err)
+			return fmt.Errorf("orphan-deleting statefulset %s/%s: %w", live.Namespace, live.Name, err)
 		}
 	}
 	return nil
@@ -875,12 +901,27 @@ func renderManifest(ch *helmchart.Chart, ns string, vals map[string]interface{})
 // renderStatefulSets renders the chart as renderManifest does and returns the
 // StatefulSets it declares by name.
 func renderStatefulSets(ch *helmchart.Chart, ns string, vals map[string]interface{}) (map[string]*appsv1.StatefulSet, error) {
+	byNs, err := renderStatefulSetsByNamespace(ch, ns, vals)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*appsv1.StatefulSet{}
+	for _, sets := range byNs {
+		maps.Copy(out, sets)
+	}
+	return out, nil
+}
+
+// renderStatefulSetsByNamespace renders the chart as renderManifest does and
+// returns the StatefulSets it declares by namespace, then name. One that names
+// no namespace is in the release's, ns, as Helm installs it.
+func renderStatefulSetsByNamespace(ch *helmchart.Chart, ns string, vals map[string]interface{}) (map[string]map[string]*appsv1.StatefulSet, error) {
 	manifest, err := renderManifest(ch, ns, vals)
 	if err != nil {
 		return nil, err
 	}
 
-	out := map[string]*appsv1.StatefulSet{}
+	out := map[string]map[string]*appsv1.StatefulSet{}
 	for _, doc := range releaseutil.SplitManifests(manifest) {
 		var head struct {
 			Kind string `json:"kind"`
@@ -892,7 +933,13 @@ func renderStatefulSets(ch *helmchart.Chart, ns string, vals map[string]interfac
 		if err := k8syaml.Unmarshal([]byte(doc), &st); err != nil {
 			return nil, fmt.Errorf("decoding rendered statefulset: %w", err)
 		}
-		out[st.Name] = &st
+		if st.Namespace == "" {
+			st.Namespace = ns
+		}
+		if out[st.Namespace] == nil {
+			out[st.Namespace] = map[string]*appsv1.StatefulSet{}
+		}
+		out[st.Namespace][st.Name] = &st
 	}
 	return out, nil
 }
@@ -967,9 +1014,11 @@ func immutableStatefulSetDiff(live, desired *appsv1.StatefulSet) ([]string, map[
 // volumeClaimTemplates asked for more storage. A StatefulSet's PVCs carry the
 // labels of its selector and are named <template>-<statefulset>-<ordinal>.
 //
+// The PVCs are listed with reader, the one that can read st's namespace.
+//
 // Nothing here fails the reconcile: a PVC that cannot be grown is a problem for
 // that one volume, not a reason to leave the rest of the fleet un-rolled.
-func (r *Reconciler) expandStatefulSetPVCs(ctx context.Context, st *appsv1.StatefulSet, grown map[string]resource.Quantity) {
+func (r *Reconciler) expandStatefulSetPVCs(ctx context.Context, reader client.Reader, st *appsv1.StatefulSet, grown map[string]resource.Quantity) {
 	selector, err := metav1.LabelSelectorAsSelector(st.Spec.Selector)
 	if err != nil {
 		r.log.Warn("cannot expand StatefulSet PVCs: unusable selector",
@@ -980,7 +1029,7 @@ func (r *Reconciler) expandStatefulSetPVCs(ctx context.Context, st *appsv1.State
 	}
 
 	var pvcs corev1.PersistentVolumeClaimList
-	if err := r.client.List(ctx, &pvcs, &client.ListOptions{
+	if err := reader.List(ctx, &pvcs, &client.ListOptions{
 		Namespace:     st.Namespace,
 		LabelSelector: selector,
 	}); err != nil {

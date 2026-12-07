@@ -3,7 +3,9 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -1117,6 +1119,97 @@ func TestReconcileImmutableStatefulSetFieldsRecreatesTheLiveKernel(t *testing.T)
 	}
 	if deletePolicy == nil || *deletePolicy != metav1.DeletePropagationOrphan {
 		t.Fatalf("expected an orphan delete so kernel pods keep running, got %v", deletePolicy)
+	}
+}
+
+// TestReconcileTenantStatefulSetImmutableChange is #82: a deployment's chart
+// renders each tenant's Stratum, a StatefulSet, into the tenant's namespace,
+// and the release is upgraded from the platform namespace. A live tenant
+// StatefulSet whose serviceName the chart changed must be orphan-deleted
+// first like the platform's, or Kubernetes rejects the whole Helm upgrade at
+// it. It is read where the chart renders it, from the API server: the
+// manager's cache holds the operator's namespaces only, and the namespaces
+// read are exactly those the chart renders StatefulSets into.
+func TestReconcileTenantStatefulSetImmutableChange(t *testing.T) {
+	const platformNs, tenantNs = "tac-prod", "tac-prod-a1b2c3d4"
+	ctx := context.Background()
+	ch := keptClaimsTestChart(t, &protoOperator.Config{
+		Deployment: "prod",
+		Tenants:    []string{"acme"},
+		TenantIds:  map[string]string{"acme": "a1b2c3d4"},
+		Topology:   &protoOperator.Topology{KernelNodes: 1},
+	})
+
+	rendered, err := renderStatefulSets(ch, platformNs, map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("rendering generated chart: %v", err)
+	}
+	var objs []client.Object
+	var tenantSet string
+	renderedNs := map[string]bool{}
+	for _, want := range rendered {
+		live := want.DeepCopy()
+		renderedNs[live.Namespace] = true
+		live.Labels[helm.ManagedByLabel] = "Helm"
+		live.Annotations = map[string]string{
+			"meta.helm.sh/release-name":      "schematic",
+			"meta.helm.sh/release-namespace": platformNs,
+		}
+		if live.Namespace == tenantNs {
+			tenantSet = live.Name
+			live.Spec.ServiceName = live.Name + "-old"
+		}
+		objs = append(objs, live)
+	}
+	if tenantSet == "" {
+		t.Fatalf("guard: the chart rendered no StatefulSet in %s: %v", tenantNs, renderedNs)
+	}
+
+	var deleted []string
+	var deletePolicy *metav1.DeletionPropagation
+	listed := map[string]bool{}
+	api := fake.NewClientBuilder().WithScheme(immutableTestScheme(t)).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			var o client.ListOptions
+			o.ApplyOptions(opts)
+			listed[o.Namespace] = true
+			return c.List(ctx, list, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			var o client.DeleteOptions
+			for _, opt := range opts {
+				opt.ApplyToDelete(&o)
+			}
+			deletePolicy = o.PropagationPolicy
+			deleted = append(deleted, obj.GetNamespace()+"/"+obj.GetName())
+			return c.Delete(ctx, obj, opts...)
+		},
+	}).Build()
+	// The manager's client: its cache answers for the platform namespace only.
+	cached := interceptor.NewClient(api, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			var o client.ListOptions
+			o.ApplyOptions(opts)
+			if o.Namespace != platformNs {
+				return fmt.Errorf("unable to list: %s because of unknown namespace for the cache", o.Namespace)
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+
+	r := &Reconciler{client: cached, apiReader: api, log: zap.NewNop()}
+	if err := r.reconcileImmutableStatefulSetFields(ctx, platformNs, ch, map[string]interface{}{}); err != nil {
+		t.Fatalf("reconciling immutable fields: %v", err)
+	}
+
+	if want := []string{tenantNs + "/" + tenantSet}; !slices.Equal(deleted, want) {
+		t.Fatalf("tenant StatefulSet with immutable serviceName change was not orphan-deleted alone: deleted %v, want %v", deleted, want)
+	}
+	if deletePolicy == nil || *deletePolicy != metav1.DeletePropagationOrphan {
+		t.Fatalf("expected an orphan delete so the tenant's pods keep running, got %v", deletePolicy)
+	}
+	if !maps.Equal(listed, renderedNs) {
+		t.Fatalf("listed StatefulSets in %v, want exactly the namespaces the chart renders into: %v", listed, renderedNs)
 	}
 }
 
