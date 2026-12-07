@@ -1,7 +1,9 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -206,15 +208,24 @@ func BundleServiceValues(b *Bundle) map[string]interface{} {
 	return vals
 }
 
+// serviceConfigsDir is where an expanded bundle keeps its ServiceConfigs,
+// apart from configs/ (#83). Its presence marks the layout: a directory
+// expanded before it kept them in configs/<svc>-service.yaml, where a service
+// named <svc>-service could not be told from them.
+const serviceConfigsDir = "service-configs"
+
 // ExpandBundle writes the bundle contents into a directory layout:
 //
-//	<dir>/operator.yaml     — settings (durable)
-//	<dir>/crypto.yaml       — PKI material (durable)
-//	<dir>/ca.pem            — root CA certificate
-//	<dir>/configs/<svc>.yaml — rendered service configs
+//	<dir>/operator.yaml                — settings (durable)
+//	<dir>/crypto.yaml                  — PKI material (durable)
+//	<dir>/ca.pem                       — root CA certificate
+//	<dir>/configs/<svc>.yaml           — rendered service configs
+//	<dir>/service-configs/<svc>.yaml   — service-local configs (written even when empty)
 func ExpandBundle(b *Bundle, dir string) error {
-	if err := os.MkdirAll(filepath.Join(dir, "configs"), configDirMode); err != nil {
-		return fmt.Errorf("creating output dirs: %w", err)
+	for _, sub := range []string{"configs", serviceConfigsDir} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), configDirMode); err != nil {
+			return fmt.Errorf("creating output dirs: %w", err)
+		}
 	}
 
 	if err := writeConfigFile(filepath.Join(dir, "operator.yaml"), []byte(b.Config)); err != nil {
@@ -234,16 +245,19 @@ func ExpandBundle(b *Bundle, dir string) error {
 		}
 	}
 	for name, cfg := range b.ServiceConfigs {
-		path := filepath.Join(dir, "configs", name+"-service.yaml")
+		path := filepath.Join(dir, serviceConfigsDir, name+".yaml")
 		if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
-			return fmt.Errorf("writing configs/%s-service.yaml: %w", name, err)
+			return fmt.Errorf("writing %s/%s.yaml: %w", serviceConfigsDir, name, err)
 		}
 	}
 	return nil
 }
 
 // PackBundle reads an expanded bundle directory and produces a Bundle.
-// Expects operator.yaml, crypto.yaml, ca.pem, and configs/*.yaml.
+// Expects operator.yaml, crypto.yaml, ca.pem, configs/*.yaml and
+// service-configs/*.yaml. A directory without service-configs/ was expanded
+// before it existed and is read as it was written: configs/<svc>-service.yaml
+// is service svc's service-local config.
 func PackBundle(dir string) (*Bundle, error) {
 	readFile := func(name string) (string, error) {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -266,27 +280,22 @@ func PackBundle(dir string) (*Bundle, error) {
 		return nil, err
 	}
 
-	configsDir := filepath.Join(dir, "configs")
-	entries, err := os.ReadDir(configsDir)
+	svcs, err := readYAMLDir(dir, "configs")
 	if err != nil {
-		return nil, fmt.Errorf("reading configs dir: %w", err)
+		return nil, err
 	}
-	svcs := make(map[string]string)
-	serviceConfigs := make(map[string]string)
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
-			continue
+	serviceConfigs, err := readYAMLDir(dir, serviceConfigsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		// The layout before #83.
+		serviceConfigs = make(map[string]string)
+		for name, data := range svcs {
+			if svc, ok := strings.CutSuffix(name, "-service"); ok {
+				serviceConfigs[svc] = data
+				delete(svcs, name)
+			}
 		}
-		name := strings.TrimSuffix(e.Name(), ".yaml")
-		data, err := os.ReadFile(filepath.Join(configsDir, e.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("reading configs/%s: %w", e.Name(), err)
-		}
-		if strings.HasSuffix(name, "-service") {
-			serviceConfigs[strings.TrimSuffix(name, "-service")] = string(data)
-			continue
-		}
-		svcs[name] = string(data)
+	} else if err != nil {
+		return nil, err
 	}
 
 	return &Bundle{
@@ -298,6 +307,26 @@ func PackBundle(dir string) (*Bundle, error) {
 		Services:       svcs,
 		ServiceConfigs: serviceConfigs,
 	}, nil
+}
+
+// readYAMLDir reads every <name>.yaml file in dir/sub, by name.
+func readYAMLDir(dir, sub string) (map[string]string, error) {
+	entries, err := os.ReadDir(filepath.Join(dir, sub))
+	if err != nil {
+		return nil, fmt.Errorf("reading %s dir: %w", sub, err)
+	}
+	out := make(map[string]string)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, sub, e.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("reading %s/%s: %w", sub, e.Name(), err)
+		}
+		out[strings.TrimSuffix(e.Name(), ".yaml")] = string(data)
+	}
+	return out, nil
 }
 
 // --- operator build ---
@@ -360,6 +389,7 @@ var bundleExpandCmd = &cobra.Command{
   crypto.yaml     — PKI material (sensitive)
   ca.pem          — root CA certificate
   configs/        — rendered per-service YAML configs
+  service-configs/ — service-local YAML configs, by service
 
 Example:
   schematic-operator bundle expand schematic-bundle.yaml ./expanded`,
