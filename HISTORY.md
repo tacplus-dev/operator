@@ -56,3 +56,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-01 looper issue The release build of release/0.1 is red at 82dbed0 (#69)
 - 2026-12-07 looper issue Immutable-field repair skips StatefulSets in tenant namespaces, so the Helm upgrade is rejected (#82)
 - 2026-12-07 looper issue Bundle expand then pack loses a service whose name ends in -service (#83)
+- 2026-12-07 looper issue Bundle expand joins bundle keys into paths unchecked, so a name holding ../ escapes the expanded directory (#84)

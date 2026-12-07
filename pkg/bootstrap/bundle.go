@@ -4,15 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
@@ -214,6 +217,36 @@ func BundleServiceValues(b *Bundle) map[string]interface{} {
 // named <svc>-service could not be told from them.
 const serviceConfigsDir = "service-configs"
 
+// validBundleName refuses a service or service-config name that expand would
+// join into a path and pack read back from a file name (#84). Every name
+// BuildBundle writes is a Kubernetes object's (bootstrap<i>, eventbus<i>, the
+// platform services, <service>[-<tenant>], stratum-<tenant><i>), so a name must
+// be an RFC 1123 label: at most 63 of [a-z0-9-], starting and ending with a
+// letter or digit. That makes it one path element, never "." or "..", never
+// hidden (a leading "." is refused), with no "/", "\" or NUL in it.
+func validBundleName(name string) error {
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return fmt.Errorf("%q is not a valid service name: %s", name, strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// validBundleNames checks every name in b before anything is written.
+func validBundleNames(b *Bundle) error {
+	var errs []error
+	for _, names := range []struct {
+		field string
+		m     map[string]string
+	}{{"services", b.Services}, {"service_configs", b.ServiceConfigs}} {
+		for _, name := range slices.Sorted(maps.Keys(names.m)) {
+			if err := validBundleName(name); err != nil {
+				errs = append(errs, fmt.Errorf("bundle %s: %w", names.field, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // ExpandBundle writes the bundle contents into a directory layout:
 //
 //	<dir>/operator.yaml                — settings (durable)
@@ -221,7 +254,13 @@ const serviceConfigsDir = "service-configs"
 //	<dir>/ca.pem                       — root CA certificate
 //	<dir>/configs/<svc>.yaml           — rendered service configs
 //	<dir>/service-configs/<svc>.yaml   — service-local configs (written even when empty)
+//
+// A bundle with a name validBundleName refuses is refused whole, before
+// anything is written.
 func ExpandBundle(b *Bundle, dir string) error {
+	if err := validBundleNames(b); err != nil {
+		return err
+	}
 	for _, sub := range []string{"configs", serviceConfigsDir} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), configDirMode); err != nil {
 			return fmt.Errorf("creating output dirs: %w", err)
@@ -309,7 +348,8 @@ func PackBundle(dir string) (*Bundle, error) {
 	}, nil
 }
 
-// readYAMLDir reads every <name>.yaml file in dir/sub, by name.
+// readYAMLDir reads every <name>.yaml file in dir/sub, by name. A name
+// validBundleName refuses is an error: expand never writes one.
 func readYAMLDir(dir, sub string) (map[string]string, error) {
 	entries, err := os.ReadDir(filepath.Join(dir, sub))
 	if err != nil {
@@ -319,6 +359,9 @@ func readYAMLDir(dir, sub string) (map[string]string, error) {
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
 			continue
+		}
+		if err := validBundleName(strings.TrimSuffix(e.Name(), ".yaml")); err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", sub, e.Name(), err)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, sub, e.Name()))
 		if err != nil {
