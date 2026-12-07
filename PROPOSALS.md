@@ -161,16 +161,17 @@ the looper then marks it `promoted` or `declined` here with the date.
   its reconciler counts none: `topology.gateway_nodes` must be set (generate refuses 0), and pool placement and the
   PodDisruptionBudgets that come with it are off. Either the cluster pipeline publishes the pool facts into the deployment
   namespace (a ConfigMap), or pools become operator.yaml settings.
-- **Watch tenant namespaces too** (2026-11-02, #3; narrowed 2026-11-30, #61): the reconciler's cache covers only the
-  platform namespace. `replaceStuckOldRevisionPods` now reads each tenant namespace through the API reader (#61: the
-  tenants' Stratum pods crash-looped on the bootstrap from before v0.3.3 and were never replaced), as `reportKeptClaims`
-  does, but `reconcileImmutableStatefulSetFields` still lists the platform namespace's StatefulSets alone: a chart change
-  to a forbidden field of a tenant's Stratum (its `serviceName`, its selector) fails the whole `helm upgrade` there.
+- **Watch tenant namespaces too** (2026-11-02, #3; narrowed 2026-11-30, #61, and 2026-12-07, #82): the reconciler's
+  cache covers only the platform namespace. What reads a tenant namespace reads it through the API reader instead:
+  `reportKeptClaims`, `replaceStuckOldRevisionPods` (#61) and `reconcileImmutableStatefulSetFields` (#82), every
+  reconcile. Left: a watch, if those reads every 30 s ever cost the API server too much.
 - **Retire the per-service `serviceConfig` delivery** (2026-11-04, #21; it replaces the 2026-11-02 placeholder proposal
   from #3): letsencrypt was its only user and retired with the in-deployment ACME path (tacplus-dev/roadmap
   decisions/certificates-by-pipeline-2026-11-03.md). `serviceSpec.HasServiceConfig` (pkg/helm/generator.go) is set by no
   service now, and `Bundle.ServiceConfigs` (pkg/bootstrap/bundle.go) is always empty except when an older bundle carries
-  one. Remove both, or keep them as the generic mechanism and add the missing values.yaml placeholder then.
+  one. Remove both, or keep them as the generic mechanism and add the missing values.yaml placeholder then. An expanded
+  bundle keeps them in `service-configs/` since #83 (`configs/<svc>-service.yaml` before, read still when that
+  directory is absent): removing them removes both readings.
 - **gateway.yaml `letsencrypt` is no longer read** (2026-11-04, #21): `LoadGatewayOptions` used to accept
   `letsencrypt: true` in services/gateway.yaml as a second switch; it is gone with the mode. gateway's Config has no such
   field, so `BuildKernelConfigProto` already refuses the key as unknown (TestBuildKernelConfigRejectsUnknownServiceKey).
