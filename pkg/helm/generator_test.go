@@ -315,7 +315,7 @@ func TestEventbusReadsOneConfigPerReplica(t *testing.T) {
 		if !strings.Contains(cm, fmt.Sprintf(`index .Values "eventbus%d" "config"`, i)) {
 			t.Errorf("eventbus configmap-%d must reference the eventbus%d config value\n--- configmap ---\n%s", i, i, cm)
 		}
-		if !strings.Contains(deploy, fmt.Sprintf(`checksum/config: {{ index .Values "eventbus%d" "config" | sha256sum | quote }}`, i)) {
+		if !strings.Contains(deploy, fmt.Sprintf(`checksum/config: {{ %s | sha256sum | quote }}`, memberConfigExpr(serviceSpec{Name: "eventbus", PerReplicaConfig: true}, i))) {
 			t.Errorf("eventbus%d's checksum/config must hash eventbus%d's config\n--- deployment ---\n%s", i, i, deploy)
 		}
 		if !strings.Contains(values, fmt.Sprintf("\neventbus%d:\n  config: \"\"\n", i)) {
@@ -354,7 +354,7 @@ func TestTenantStratumReadsOneConfigPerMember(t *testing.T) {
 			t.Errorf("stratum-acme configmap-%d must reference the stratum-acme%d config value\n--- configmap ---\n%s", i, i, cm)
 		}
 		// The StatefulSet's checksum annotation must name the same key.
-		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "stratum-acme%d" "config" | sha256sum | quote }}`, i, i)) {
+		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ %s | sha256sum | quote }}`, i, memberConfigExpr(serviceSpec{Name: "stratum-acme", IsStatefulSet: true, PerReplicaConfig: true}, i))) {
 			t.Errorf("stratum-acme statefulset checksum/config-%d must hash stratum-acme%d's config\n--- statefulset ---\n%s", i, i, ss)
 		}
 	}

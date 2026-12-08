@@ -2269,6 +2269,20 @@ func nsRef(svc serviceSpec) string {
 	return "{{ .Values.global.namespace }}"
 }
 
+// memberConfigExpr renders the same bootstrap bytes for the config object and
+// its workload checksum, including the member's advertised DNS name.
+func memberConfigExpr(svc serviceSpec, i int) string {
+	name := fmt.Sprintf("%s%d", svc.Name, i)
+	if svc.IsStatefulSet {
+		name = fmt.Sprintf("%s-%d.%s", svc.Name, i, svc.Name)
+	}
+	namespace := fmt.Sprintf("%q", svc.Namespace)
+	if svc.Namespace == "" {
+		namespace = ".Values.global.namespace"
+	}
+	return fmt.Sprintf(`set (%s | default "{}" | fromYaml) "advertise_host" (printf "%%s.%%s.svc.cluster.local" %q %s) | toYaml`, valuesRef(configValueKey(svc, i), "config"), name, namespace)
+}
+
 func (g *Generator) addService(charts *Charts, cfg *protoOperator.Config, svc serviceSpec) error {
 	ns := nsRef(svc)
 	if svc.AutomountServiceAccountToken == nil {
@@ -2296,7 +2310,6 @@ func (g *Generator) addService(charts *Charts, cfg *protoOperator.Config, svc se
 		} else {
 			name = fmt.Sprintf("%s%d", svc.Name, i)
 		}
-		configValueKey := configValueKey(svc, i)
 		cmData := fmt.Sprintf(`apiVersion: v1
 kind: %s
 metadata:
@@ -2304,9 +2317,9 @@ metadata:
   namespace: %s
 %s%s:
   config.yaml: {{ %s | quote }}
-`, kind, name, ns, typeLine, dataField, valuesRef(configValueKey, "config"))
+`, kind, name, ns, typeLine, dataField, memberConfigExpr(svc, i))
 		if svc.HasServiceConfig {
-			cmData += fmt.Sprintf("  service.yaml: {{ %s | quote }}\n", valuesRef(configValueKey, "serviceConfig"))
+			cmData += fmt.Sprintf("  service.yaml: {{ %s | quote }}\n", valuesRef(configValueKey(svc, i), "serviceConfig"))
 		}
 		charts.Files[fmt.Sprintf("templates/%s/%s-%d.yaml", svc.Name, fileStem, i)] = []byte(cmData)
 
@@ -2497,7 +2510,7 @@ spec:
 `)
 		for i := range int(svc.Replicas) {
 			ssBuf.WriteString(fmt.Sprintf(`        checksum/config-%d: {{ %s | sha256sum | quote }}
-`, i, valuesRef(configValueKey(svc, i), "config")))
+`, i, memberConfigExpr(svc, i)))
 		}
 		ssBuf.WriteString("    spec:\n")
 		ssBuf.WriteString(imagePullSecretsLines(svc))
@@ -2663,7 +2676,7 @@ spec:
 %s        {{- include "schematic.labels" . | nindent 8 }}
       annotations:
         checksum/config: {{ %s | sha256sum | quote }}
-`, name, ns, strategy, name, name, servicePodLabelLine(svc)+edgePodLabelLine(svc), valuesRef(configValueKey(svc, i), "config")))
+`, name, ns, strategy, name, name, servicePodLabelLine(svc)+edgePodLabelLine(svc), memberConfigExpr(svc, i)))
 			if svc.HasServiceConfig {
 				deployBuf.WriteString(fmt.Sprintf(`        checksum/service-config: {{ %s | sha256sum | quote }}
 `, valuesRef(svc.Name, "serviceConfig")))

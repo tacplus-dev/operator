@@ -208,3 +208,49 @@ func TestTenantPodsNameNoPullSecretTheirNamespaceLacks(t *testing.T) {
 		}
 	}
 }
+
+// Every member's rendered bootstrap names the address its peers can resolve.
+func TestMemberBootstrapAdvertisesReachableFQDN(t *testing.T) {
+	charts := generateDeployment(t, deploymentConfig("prod"))
+	charts.Files["values.yaml"] = []byte(strings.ReplaceAll(string(charts.Files["values.yaml"]), `config: ""`, `config: "listen_address: {host: 0.0.0.0, port: 8443}\nadvertise_host: old.example"`))
+	objs := renderedObjects(t, charts)
+	for _, tc := range []struct{ kind, namespace, name, service, host string }{
+		{"ConfigMap", "tac-prod-a1b2c3d4", "docmanager-acme0-config", "docmanager-acme0", "docmanager-acme0.tac-prod-a1b2c3d4.svc.cluster.local"},
+		{"Secret", "tac-prod", "kernel-1-config", "kernel", "kernel-1.kernel.tac-prod.svc.cluster.local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := findObject(t, objs, tc.kind, tc.namespace, tc.name)
+			var data struct {
+				Data       map[string]string `json:"data"`
+				StringData map[string]string `json:"stringData"`
+			}
+			if err := k8syaml.Unmarshal([]byte(obj.Doc), &data); err != nil {
+				t.Fatal(err)
+			}
+			config := data.Data["config.yaml"]
+			if tc.kind == "Secret" {
+				config = data.StringData["config.yaml"]
+			}
+			var bootstrap struct {
+				AdvertiseHost string `json:"advertise_host"`
+				ListenAddress struct {
+					Host string `json:"host"`
+					Port int    `json:"port"`
+				} `json:"listen_address"`
+			}
+			if err := k8syaml.Unmarshal([]byte(config), &bootstrap); err != nil {
+				t.Fatal(err)
+			}
+			if bootstrap.AdvertiseHost != tc.host {
+				t.Errorf("advertise_host = %q, want %q", bootstrap.AdvertiseHost, tc.host)
+			}
+			if bootstrap.ListenAddress.Host != "0.0.0.0" || bootstrap.ListenAddress.Port != 8443 {
+				t.Errorf("listen_address = %+v", bootstrap.ListenAddress)
+			}
+			svc := decodeService(t, findObject(t, objs, "Service", tc.namespace, tc.service))
+			if tc.kind == "Secret" && svc.Spec.ClusterIP != corev1.ClusterIPNone {
+				t.Error("StatefulSet service must be headless")
+			}
+		})
+	}
+}
