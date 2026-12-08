@@ -516,6 +516,22 @@ func TestValidateUniConfigRefusesAnUnpinnedImage(t *testing.T) {
 	}
 }
 
+func TestValidateUniConfigRefusesUnpinnedLocalImages(t *testing.T) {
+	data := editUniConfig(t, func(d map[string]any) {
+		op := child(d, "operator")
+		op["local_images"] = "localhost:5000"
+		for _, k := range []string{"image_digests", "imageDigests"} {
+			if digests, ok := op[k].(map[string]any); ok {
+				delete(digests, "kernel")
+			}
+		}
+	})
+	err := ValidateUniConfig(data)
+	if err == nil || !strings.Contains(err.Error(), "pinned by digest") {
+		t.Fatalf("ValidateUniConfig error = %v, want local images refused without digests", err)
+	}
+}
+
 // The uni-config is expanded into a directory of its own: one that already
 // holds a deployment's files could mix two of them.
 func TestExpandUniConfigRefusesANonEmptyDir(t *testing.T) {

@@ -702,10 +702,8 @@ func ValidateUniConfig(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)
 	}
-	if cfg.GetLocalImages() == "" {
-		if unpinned := unpinnedImages(charts); len(unpinned) > 0 {
-			return fmt.Errorf("uni-config: every image is pinned by digest (operator.image_digests), and these are not: %s", strings.Join(unpinned, ", "))
-		}
+	if unpinned := unpinnedImages(charts); len(unpinned) > 0 {
+		return fmt.Errorf("uni-config: every image is pinned by digest (operator.image_digests), and these are not: %s", strings.Join(unpinned, ", "))
 	}
 	return nil
 }
