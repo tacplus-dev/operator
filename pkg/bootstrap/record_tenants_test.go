@@ -89,7 +89,7 @@ func TestServiceConfigProviderPicksUpRecordTenants(t *testing.T) {
 	before := dirFiles(t, dir)
 
 	provider := NewServiceConfigProvider(dir, recordTenantsTestState)
-	sc, err := provider()
+	sc, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestServiceConfigProviderPicksUpRecordTenants(t *testing.T) {
 // provider — only operator.yaml's tenants.
 func TestServiceConfigProviderWithoutRecords(t *testing.T) {
 	dir := recordTenantsTestDir(t)
-	sc, err := NewServiceConfigProvider(dir, nil)()
+	sc, err := NewServiceConfigProvider(dir, nil)(0)
 	if err != nil {
 		t.Fatal(err)
 	}

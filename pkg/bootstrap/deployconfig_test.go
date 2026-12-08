@@ -362,8 +362,8 @@ func TestBundleServiceValuesCarriesNonEmptyKernelAndServiceConfigs(t *testing.T)
 		}
 	}
 
-	// Per-service configs must be present and non-empty.
-	for _, svc := range []string{"gateway", "eventbus0", "oauth", "opa"} {
+	// Per-pod configs must be present and non-empty.
+	for _, svc := range []string{"gateway0", "eventbus0", "oauth0", "opa0"} {
 		entry, ok := vals[svc].(map[string]interface{})
 		if !ok {
 			t.Fatalf("BundleServiceValues missing %s: keys = %v", svc, valKeys(vals))
@@ -508,7 +508,7 @@ func TestGatewayExternalTLSProvisionedAfterGenerate(t *testing.T) {
 	}
 
 	// Verify gateway config has external_tls_mode set.
-	gwCfg := string(dc.GatewayConfig)
+	gwCfg := string(dc.PodConfigs["gateway0"])
 	if !strings.Contains(gwCfg, "external_tls_mode: EXTERNAL_TLS_MODE_CERT_CHAIN") {
 		t.Fatalf("gateway config missing external_tls_mode CERT_CHAIN:\n%s", gwCfg)
 	}
@@ -775,7 +775,7 @@ func TestKernelBootstrapCarriesGatewayExternalTLS(t *testing.T) {
 		ExternalCertPem string `yaml:"external_cert_pem"`
 		ExternalKeyPem  string `yaml:"external_key_pem"`
 	}
-	if err := yaml.Unmarshal(dc.GatewayConfig, &gwSvc); err != nil {
+	if err := yaml.Unmarshal(dc.PodConfigs["gateway0"], &gwSvc); err != nil {
 		t.Fatalf("parsing gateway config: %v", err)
 	}
 	if gwSvc.ExternalTlsMode != "EXTERNAL_TLS_MODE_CERT_CHAIN" {
@@ -916,12 +916,12 @@ func TestBuildConfigOutputWritesAppServiceConfigsAndPrunesRetiredOnes(t *testing
 		t.Fatal(err)
 	}
 
-	echoCfg, err := os.ReadFile(filepath.Join(configsDir, "echo.yaml"))
+	echoCfg, err := os.ReadFile(filepath.Join(configsDir, "echo0.yaml"))
 	if err != nil {
 		t.Fatalf("app service echo has no config on disk: %v", err)
 	}
 	if len(echoCfg) == 0 {
-		t.Fatal("echo.yaml is empty — an empty config is a startup crash, not a default")
+		t.Fatal("echo0.yaml is empty — an empty config is a startup crash, not a default")
 	}
 
 	if _, err := os.Stat(filepath.Join(configsDir, "anthropic.yaml")); !os.IsNotExist(err) {
@@ -931,7 +931,7 @@ func TestBuildConfigOutputWritesAppServiceConfigsAndPrunesRetiredOnes(t *testing
 		t.Errorf("a non-YAML file was removed: %v", err)
 	}
 	// Guard: pruning must not eat the live topology's own configs.
-	for _, want := range []string{"ca.pem", "bootstrap0.yaml", "gateway.yaml", "eventbus0.yaml"} {
+	for _, want := range []string{"ca.pem", "bootstrap0.yaml", "gateway0.yaml", "eventbus0.yaml"} {
 		if _, err := os.Stat(filepath.Join(configsDir, want)); err != nil {
 			t.Errorf("pruning removed a live config %s: %v", want, err)
 		}
@@ -983,11 +983,11 @@ func TestServiceConfigProviderCachesPki(t *testing.T) {
 		return yaml
 	}
 
-	first, err := provider()
+	first, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := provider()
+	second, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}

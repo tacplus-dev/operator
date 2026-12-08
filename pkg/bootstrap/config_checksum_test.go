@@ -85,7 +85,7 @@ func TestSeedChangeRollsKernelPods(t *testing.T) {
   - name: opa
     authorized_services: [opa, kernel]
 `)
-	first, err := provider()
+	first, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestSeedChangeRollsKernelPods(t *testing.T) {
   - name: blobstore
     authorized_services: [blobstore, kernel, stratum]
 `)
-	second, err := provider()
+	second, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,14 +244,14 @@ func TestOauthProviderChangeRollsKernelPods(t *testing.T) {
 	provider := NewServiceConfigProvider(dir, nil)
 
 	writeOauth(google)
-	first, err := provider()
+	first, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, firstChecksum := kernelSecretAndChecksum(t, ch, first.Values)
 
 	writeOauth(google + microsoft)
-	second, err := provider()
+	second, err := provider(0)
 	if err != nil {
 		t.Fatal(err)
 	}

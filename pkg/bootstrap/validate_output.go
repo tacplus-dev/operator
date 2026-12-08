@@ -73,48 +73,20 @@ func deployArtifacts(dc *DeployConfigs) []generatedArtifact {
 		out = append(out, generatedArtifact{name, "kernel.Config", y, validateKernelConfig})
 	}
 
-	// Platform service bootstrap files. Each is the chassis grpcconfig.Config
-	// the ServiceManager reads at boot; the service's own Config comes from
-	// kernel state at runtime, not from this file.
-	svc := []struct {
-		name string
-		data []byte
-	}{
-		{"echo", dc.EchoConfig},
-		{"messaging", dc.MessagingConfig},
-		{"mailbox", dc.MailboxConfig},
-		{"gateway", dc.GatewayConfig},
-		{"oauth", dc.OauthConfig},
-		{"opa", dc.OpaConfig},
-		{redoInstanceName, dc.RedoConfig},
-		{"blobstore", dc.BlobstoreConfig},
-		{"operator", dc.OperatorBootstrapConfig},
+	// Every other pod's bootstrap file and the operator's own. Each is the
+	// chassis grpcconfig.Config the ServiceManager reads at boot; the
+	// service's own Config comes from kernel state at runtime, not from this
+	// file.
+	if dc.OperatorBootstrapConfig != nil {
+		out = append(out, generatedArtifact{"operator", "grpcconfig.Config", dc.OperatorBootstrapConfig, validateServiceBootstrap})
 	}
-	for _, s := range svc {
-		if s.data == nil {
-			continue
-		}
-		out = append(out, generatedArtifact{s.name, "grpcconfig.Config", s.data, validateServiceBootstrap})
+	names := make([]string, 0, len(dc.PodConfigs))
+	for name := range dc.PodConfigs {
+		names = append(names, name)
 	}
-
-	for _, configs := range []map[string][]byte{dc.EventbusConfigs, dc.StratumConfigs} {
-		names := make([]string, 0, len(configs))
-		for name := range configs {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			out = append(out, generatedArtifact{name, "grpcconfig.Config", configs[name], validateServiceBootstrap})
-		}
-	}
-
-	appNames := make([]string, 0, len(dc.AppConfigs))
-	for name := range dc.AppConfigs {
-		appNames = append(appNames, name)
-	}
-	sort.Strings(appNames)
-	for _, name := range appNames {
-		out = append(out, generatedArtifact{name, "grpcconfig.Config", dc.AppConfigs[name], validateServiceBootstrap})
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, generatedArtifact{name, "grpcconfig.Config", dc.PodConfigs[name], validateServiceBootstrap})
 	}
 
 	return out

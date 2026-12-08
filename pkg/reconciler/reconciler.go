@@ -119,8 +119,10 @@ type ServiceConfigs struct {
 
 // ServiceConfigProvider returns the generated configuration on each reconcile.
 // It is called once per reconcile loop iteration. Returning nil, nil means
-// "no overrides — use chart defaults".
-type ServiceConfigProvider func() (*ServiceConfigs, error)
+// "no overrides — use chart defaults". gateways is the number of gateway
+// replicas the chart renders (helm.GatewayReplicas): every pod's bootstrap is
+// its own (helm.Generator.BootstrapPods), so there is one for each.
+type ServiceConfigProvider func(gateways int32) (*ServiceConfigs, error)
 
 // Reconciler manages the schematic Helm release inside the cluster.
 type Reconciler struct {
@@ -343,7 +345,7 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 	var svcValues map[string]interface{}
 	if r.configProvider != nil {
 		var err error
-		sc, err = r.configProvider()
+		sc, err = r.configProvider(helm.GatewayReplicas(r.cfg, nodeCount))
 		if err != nil {
 			return fmt.Errorf("building service configs: %w", err)
 		}

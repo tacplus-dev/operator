@@ -80,7 +80,7 @@ func newFakeKernel(t *testing.T) (*fakeKernelState, *fakeKernelSource, *kernelCo
 
 func refusalTestPass(t *testing.T, dir string, k *kernelConfigState) *reconciler.ServiceConfigs {
 	t.Helper()
-	sc, err := newServiceConfigProvider(dir, k.Records)()
+	sc, err := newServiceConfigProvider(dir, k.Records)(0)
 	if err != nil {
 		t.Fatal(err)
 	}

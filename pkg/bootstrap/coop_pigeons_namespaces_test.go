@@ -78,7 +78,7 @@ func TestCoopConfigNamesRecordTenantsPigeonsNamespace(t *testing.T) {
 	RegisterAppServices([]string{"coop"})
 	t.Cleanup(func() { RegisterAppServices(nil) })
 	dir := writeCoopDeploymentFixture(t, "")
-	dc, err := buildDeployConfigs(dir, nil, []string{"zeta"}, map[string]string{"zeta": "z1y2x3w4"})
+	dc, err := buildDeployConfigs(dir, nil, []string{"zeta"}, map[string]string{"zeta": "z1y2x3w4"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

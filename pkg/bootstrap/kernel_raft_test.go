@@ -36,7 +36,7 @@ func TestChartGuardsTheRaftPortKernelsConfigBinds(t *testing.T) {
 		}
 	}
 
-	sc, err := NewServiceConfigProvider(dir, nil)()
+	sc, err := NewServiceConfigProvider(dir, nil)(0)
 	if err != nil {
 		t.Fatal(err)
 	}

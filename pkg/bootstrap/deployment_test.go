@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/proto"
+	"gopkg.in/yaml.v3"
 
 	"github.com/tacplus-dev/operator/pkg/helm"
 	wrapperX509 "github.com/tacplus-dev/operator/tacplus/chassis/x509"
@@ -77,7 +78,30 @@ func TestDeploymentConfigsUseFullServiceNames(t *testing.T) {
 	if !slices.Equal(members, want) {
 		t.Errorf("kernel members = %v, want %v", members, want)
 	}
-	for name, cfgYAML := range map[string][]byte{"gateway": dc.GatewayConfig, "eventbus": dc.EventbusConfigs["eventbus0"], "operator": dc.OperatorBootstrapConfig} {
+	if len(dc.PodConfigs) == 0 {
+		t.Fatal("no pod config rendered")
+	}
+	for _, key := range []string{"gateway0", "eventbus0", "stratum-acme0", "redo0"} {
+		if _, ok := dc.PodConfigs[key]; !ok {
+			t.Errorf("guard: no %s config rendered", key)
+		}
+	}
+	configs := map[string][]byte{"operator": dc.OperatorBootstrapConfig}
+	for key, data := range dc.PodConfigs {
+		configs[key] = data
+		// Every pod advertises the full name it is reached at (tacplus#1061):
+		// a short or unexpanded one resolves in no tenant namespace.
+		var fields struct {
+			AdvertiseHost string `yaml:"advertise_host"`
+		}
+		if err := yaml.Unmarshal(data, &fields); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if !strings.HasSuffix(fields.AdvertiseHost, ".svc.cluster.local") || strings.Contains(fields.AdvertiseHost, "$(") {
+			t.Errorf("%s advertise_host = %q, want a cluster FQDN", key, fields.AdvertiseHost)
+		}
+	}
+	for name, cfgYAML := range configs {
 		for _, host := range want {
 			if !bytes.Contains(cfgYAML, []byte("host: "+host)) {
 				t.Errorf("%s config does not name kernel endpoint %s:\n%s", name, host, cfgYAML)
@@ -213,7 +237,7 @@ func TestRecordTenantsCarryTheirTids(t *testing.T) {
 // reconciler delete a tenant's namespace.
 func TestProviderReportsWhetherRecordsWereRead(t *testing.T) {
 	dir := writeDeploymentFixture(t, deploymentFixtureConfig())
-	unread, err := NewServiceConfigProvider(dir, func() *protoKernel.ConfigState { return nil })()
+	unread, err := NewServiceConfigProvider(dir, func() *protoKernel.ConfigState { return nil })(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +249,7 @@ func TestProviderReportsWhetherRecordsWereRead(t *testing.T) {
 			{Name: "people", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "00000001"},
 			{Name: "zeta", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "z1y2x3w4"},
 		}}
-	})()
+	})(0)
 	if err != nil {
 		t.Fatal(err)
 	}

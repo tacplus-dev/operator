@@ -327,6 +327,132 @@ func TestEventbusReadsOneConfigPerReplica(t *testing.T) {
 	}
 }
 
+// TestEveryWorkloadReadsOneConfigPerReplica pins eventbus's per-replica
+// config for every Deployment and StatefulSet: each pod's bootstrap names the
+// host it advertises (tacplus#1061; BootstrapPods), so gateway1 reads
+// gateway1's and blobstore-1 blobstore1's, never a config shared under the
+// service name. The checksum hashes the same key, or a changed host would not
+// roll the pod.
+func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
+	charts := generateTestChart(t, &protoOperator.Config{
+		Namespace:        "schematic",
+		OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
+		Topology: &protoOperator.Topology{
+			KernelNodes:    1,
+			GatewayNodes:   2,
+			OpaNodes:       2,
+			BlobstoreNodes: 2,
+		},
+	})
+	values := chartFile(t, charts, "values.yaml")
+	for _, svc := range []string{"gateway", "opa"} {
+		deploy := chartFile(t, charts, fmt.Sprintf("templates/%s/deployment.yaml", svc))
+		if strings.Contains(deploy, fmt.Sprintf(`index .Values %q "config"`, svc)) {
+			t.Errorf("a %s Deployment still hashes the shared %s config\n--- deployment ---\n%s", svc, svc, deploy)
+		}
+	}
+	for _, key := range []string{"gateway0", "gateway1", "opa0", "opa1"} {
+		svc := strings.TrimRight(key, "0123456789")
+		i := key[len(svc):]
+		// The gateway's config carries its edge key: a Secret.
+		file := fmt.Sprintf("templates/%s/configmap-%s.yaml", svc, i)
+		if svc == "gateway" {
+			file = fmt.Sprintf("templates/%s/secret-%s.yaml", svc, i)
+		}
+		cm := chartFile(t, charts, file)
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values %q "config"`, key)) {
+			t.Errorf("%s's config must reference the %s config value\n--- config ---\n%s", key, key, cm)
+		}
+		deploy := chartFile(t, charts, fmt.Sprintf("templates/%s/deployment.yaml", svc))
+		if !strings.Contains(deploy, fmt.Sprintf(`checksum/config: {{ index .Values %q "config" | sha256sum | quote }}`, key)) {
+			t.Errorf("%s's checksum/config must hash %s's config\n--- deployment ---\n%s", key, key, deploy)
+		}
+		if !strings.Contains(values, fmt.Sprintf("\n%s:\n  config: \"\"\n", key)) {
+			t.Errorf("values.yaml has no %s config placeholder\n--- values.yaml ---\n%s", key, values)
+		}
+	}
+	ss := chartFile(t, charts, "templates/blobstore/statefulset.yaml")
+	for i := range 2 {
+		cm := chartFile(t, charts, fmt.Sprintf("templates/blobstore/configmap-%d.yaml", i))
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values "blobstore%d" "config"`, i)) {
+			t.Errorf("blobstore configmap-%d must reference the blobstore%d config value\n--- configmap ---\n%s", i, i, cm)
+		}
+		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "blobstore%d" "config" | sha256sum | quote }}`, i, i)) {
+			t.Errorf("blobstore statefulset checksum/config-%d must hash blobstore%d's config\n--- statefulset ---\n%s", i, i, ss)
+		}
+	}
+	var vals map[string]map[string]any
+	if err := k8syaml.Unmarshal([]byte(values), &vals); err != nil {
+		t.Fatal(err)
+	}
+	for _, svc := range []string{"kernel", "gateway", "opa", "blobstore"} {
+		if _, ok := vals[svc]["config"]; ok {
+			t.Errorf("values.yaml carries a %s config shared under the service name\n--- values.yaml ---\n%s", svc, values)
+		}
+	}
+}
+
+// TestBootstrapPodsAreTheChartsPods pins BootstrapPods to the chart: one
+// entry per replica of every workload but kernel's, each keyed as its
+// ConfigMap reads it, advertising its own Service (a Deployment's) or its
+// name under the headless Service (a StatefulSet member's, which also has its
+// pod name as instance_id), in the namespace it runs in.
+func TestBootstrapPodsAreTheChartsPods(t *testing.T) {
+	cfg := deploymentConfig("prod")
+	g := New("test", "1.2", nil, map[string]bool{"docmanager": true}, nil)
+	got := map[string]BootstrapPod{}
+	for _, p := range g.BootstrapPods(cfg) {
+		if _, dup := got[p.ConfigKey]; dup {
+			t.Errorf("two pods read %s", p.ConfigKey)
+		}
+		got[p.ConfigKey] = p
+	}
+	want := map[string]BootstrapPod{
+		"gateway1":         {Service: "gateway", Workload: "gateway", ConfigKey: "gateway1", AdvertiseHost: "gateway1.tac-prod.svc.cluster.local"},
+		"docmanager-beta0": {Service: "docmanager", Workload: "docmanager-beta", ConfigKey: "docmanager-beta0", AdvertiseHost: "docmanager-beta0.tac-prod-b1c2d3e4.svc.cluster.local"},
+		"redo0":            {Service: "redo", Workload: "redo", ConfigKey: "redo0", AdvertiseHost: "redo-0.redo.tac-prod.svc.cluster.local", InstanceID: "redo-0"},
+		"blobstore1":       {Service: "blobstore", Workload: "blobstore", ConfigKey: "blobstore1", AdvertiseHost: "blobstore-1.blobstore.tac-prod.svc.cluster.local", InstanceID: "blobstore-1"},
+		"stratum-acme0":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme0", AdvertiseHost: "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-0"},
+		"stratum-people0":  {Service: "stratum", Workload: "stratum-people", ConfigKey: "stratum-people0", AdvertiseHost: "stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local", InstanceID: "stratum-people-0"},
+		"widgeter0":        {Service: "widgeter", Workload: "widgeter", ConfigKey: "widgeter0", AdvertiseHost: "widgeter0.tac-prod.svc.cluster.local"},
+		"eventbus0":        {Service: "eventbus", Workload: "eventbus", ConfigKey: "eventbus0", AdvertiseHost: "eventbus0.tac-prod.svc.cluster.local"},
+		"docmanager-acme0": {Service: "docmanager", Workload: "docmanager-acme", ConfigKey: "docmanager-acme0", AdvertiseHost: "docmanager-acme0.tac-prod-a1b2c3d4.svc.cluster.local"},
+		"oauth0":           {Service: "oauth", Workload: "oauth", ConfigKey: "oauth0", AdvertiseHost: "oauth0.tac-prod.svc.cluster.local"},
+	}
+	for key, w := range want {
+		if got[key] != w {
+			t.Errorf("BootstrapPods[%s] = %+v, want %+v", key, got[key], w)
+		}
+	}
+	for key := range got {
+		if strings.HasPrefix(key, "kernel") {
+			t.Errorf("BootstrapPods lists kernel's %s: its bootstrap is a kernel.Config", key)
+		}
+	}
+	// One per pod the chart renders but kernel's: every per-replica
+	// ConfigMap or Secret the chart renders is read by exactly one.
+	charts := generateDeployment(t, cfg)
+	var cms int
+	for name, data := range charts.Files {
+		if !strings.Contains(name, "/configmap-") && !strings.Contains(name, "/secret-") || strings.HasPrefix(name, "templates/kernel/") {
+			continue
+		}
+		cms++
+		var found bool
+		for key := range got {
+			if strings.Contains(string(data), fmt.Sprintf(`index .Values %q "config"`, key)) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s reads a config BootstrapPods does not list\n%s", name, data)
+		}
+	}
+	if cms != len(got) {
+		t.Errorf("the chart renders %d pod configs, BootstrapPods lists %d", cms, len(got))
+	}
+}
+
 // TestTenantStratumReadsOneConfigPerMember pins that a tenant's Stratum, a
 // multi-replica StatefulSet, reads one config per member, stratum-<tenant><i>,
 // as kernel does: each member's bootstrap names the host it advertises (#61:
@@ -1214,8 +1340,12 @@ func TestTenantOwnedServiceRendersOneWorkloadPerTenant(t *testing.T) {
 		if !strings.Contains(values, name+":") {
 			t.Errorf("values.yaml missing the %q key\n--- values.yaml ---\n%s", name, values)
 		}
+		// Its one replica's config is its own, <instance>0 (BootstrapPods).
+		if !strings.Contains(values, "\n"+name+"0:\n  config: \"\"\n") {
+			t.Errorf("values.yaml has no %s0 config placeholder\n--- values.yaml ---\n%s", name, values)
+		}
 		cm := chartFile(t, charts, fmt.Sprintf("templates/%s/configmap-0.yaml", name))
-		if !strings.Contains(cm, fmt.Sprintf(`index .Values "%s" "config"`, name)) {
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values "%s0" "config"`, name)) {
 			t.Errorf("%s configmap does not reference its own config value\n--- configmap ---\n%s", name, cm)
 		}
 	}

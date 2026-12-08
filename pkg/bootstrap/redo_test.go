@@ -116,9 +116,9 @@ func TestDeployConfigsCarryRedo(t *testing.T) {
 		t.Errorf("redo data_dir = %q, want %q, where the chart mounts its volume", rc.GetDataDir(), helm.RedoDataDir)
 	}
 	vals := ServiceConfigValues(dc)
-	entry, ok := vals["redo"].(map[string]interface{})
+	entry, ok := vals["redo0"].(map[string]interface{})
 	if !ok || entry["config"] == "" {
-		t.Errorf("chart values carry no redo config: %v", vals["redo"])
+		t.Errorf("chart values carry no redo config: %v", vals["redo0"])
 	}
 }
 

@@ -79,7 +79,7 @@ func runGenerateCmd(cmd *cobra.Command, args []string) error {
 	}
 
 	// Write rendered per-service configs to configs/ directory.
-	dc, err := buildDeployConfigs(dir, nil, nil, nil)
+	dc, err := buildDeployConfigs(dir, nil, nil, nil, int32(generateGateways))
 	if err != nil {
 		return fmt.Errorf("writing service configs: %w", err)
 	}
@@ -183,7 +183,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 		if err := EnsureServiceDelegates(dir, cfg); err != nil {
 			return fmt.Errorf("ensuring service delegates: %w", err)
 		}
-		dc, err := BuildDeployConfigs(dir)
+		dc, err := buildDeployConfigs(dir, nil, nil, nil, int32(applyGateways))
 		if err != nil {
 			return fmt.Errorf("building deploy configs: %w", err)
 		}
@@ -211,6 +211,9 @@ func runApply(cmd *cobra.Command, args []string) error {
 	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant).WithKernelConfig(kernel)
 	charts, err := g.Generate(cfg, 0, false)
 	if err != nil {
+		return err
+	}
+	if err := checkPodConfigs(g, cfg, svcValues); err != nil {
 		return err
 	}
 
@@ -424,4 +427,22 @@ func runSetMode(cmd *cobra.Command, args []string) error {
 
 func resolveConfigDirAuto() string {
 	return ResolveConfigDirSmart()
+}
+
+// checkPodConfigs refuses values that hold no bootstrap for a pod the chart
+// renders for cfg (helm.Generator.BootstrapPods): a bundle built for fewer
+// gateways than --gateways asks for, say. Each pod's bootstrap is its own, so
+// another's cannot stand in, and an empty one is a startup crash.
+func checkPodConfigs(g *helm.Generator, cfg *protoOperator.Config, values map[string]interface{}) error {
+	var missing []string
+	for _, pod := range g.BootstrapPods(cfg) {
+		entry, _ := values[pod.ConfigKey].(map[string]interface{})
+		if s, _ := entry["config"].(string); s == "" {
+			missing = append(missing, pod.ConfigKey)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("no bootstrap for %v, which the chart renders: build the bundle for this topology (gateways included)", missing)
+	}
+	return nil
 }

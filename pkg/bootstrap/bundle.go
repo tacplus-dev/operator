@@ -37,8 +37,10 @@ type Bundle struct {
 	Crypto string `yaml:"crypto"`
 	// CACert is the PEM-encoded root CA certificate.
 	CACert string `yaml:"ca_cert"`
-	// Services maps service name to its fully-rendered bootstrap YAML config.
-	// Kernel nodes are keyed as "bootstrap0", "bootstrap1", etc.
+	// Services maps each pod's values key (gateway0, stratum-acme1,
+	// tenantecho-acme0; DeployConfigs.PodConfigs) to its fully-rendered
+	// bootstrap YAML config. Kernel nodes are keyed as "bootstrap0",
+	// "bootstrap1", etc.
 	Services map[string]string `yaml:"services"`
 	// ServiceConfigs maps service name to an optional runtime/service-local
 	// YAML config that must be mounted separately from BOOTSTRAP_CONFIG.
@@ -71,39 +73,9 @@ func BuildBundle(cfgDir string) (*Bundle, error) {
 	for i, bsYAML := range dc.BootstrapYAMLs {
 		svcs[dc.BootstrapNames[i]] = string(bsYAML)
 	}
-	for _, pair := range []struct {
-		name string
-		data []byte
-	}{
-		{"echo", dc.EchoConfig},
-		{"messaging", dc.MessagingConfig},
-		{"mailbox", dc.MailboxConfig},
-		{"gateway", dc.GatewayConfig},
-		{"oauth", dc.OauthConfig},
-		{"opa", dc.OpaConfig},
-		{redoInstanceName, dc.RedoConfig},
-		{"blobstore", dc.BlobstoreConfig},
-	} {
-		if len(pair.data) > 0 {
-			svcs[pair.name] = string(pair.data)
-		}
-	}
-	// Each eventbus replica, each tenant's Stratum member, and the
-	// application's own services.
-	for name, data := range dc.EventbusConfigs {
-		if len(data) > 0 {
-			svcs[name] = string(data)
-		}
-	}
-	for name, data := range dc.StratumConfigs {
-		if len(data) > 0 {
-			svcs[name] = string(data)
-		}
-	}
-	for name, data := range dc.AppConfigs {
-		if len(data) > 0 {
-			svcs[name] = string(data)
-		}
+	// Every other pod's, keyed as the chart reads it (helm.BootstrapPod).
+	for name, data := range dc.PodConfigs {
+		svcs[name] = string(data)
 	}
 
 	serviceConfigs := make(map[string]string)

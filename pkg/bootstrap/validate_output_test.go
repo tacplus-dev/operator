@@ -80,9 +80,9 @@ func TestGeneratedOutputSatisfiesConsumerProtos(t *testing.T) {
 	// The gate must cover every kernel replica and every enabled service, not
 	// just whichever ones happen to be non-nil.
 	want := []string{
-		"bootstrap0", "bootstrap1", "bootstrap2", "echo",
-		"gateway", "eventbus0", "oauth", "opa", "stratum-people0", "redo",
-		"tasks",
+		"bootstrap0", "bootstrap1", "bootstrap2", "echo0",
+		"gateway0", "eventbus0", "oauth0", "opa0", "stratum-people0", "redo0",
+		"tasks0", "operator",
 	}
 	got := map[string]bool{}
 	for _, a := range artifacts {
@@ -198,13 +198,8 @@ func TestEveryDeployArtifactIsClassified(t *testing.T) {
 	}
 
 	validated := map[string]bool{
-		"BootstrapYAMLs": true,
-		"EchoConfig":     true, "MessagingConfig": true, "MailboxConfig": true,
-		"AppConfigs": true, "GatewayConfig": true,
-		"EventbusConfigs": true, "OauthConfig": true, "OpaConfig": true,
-		"StratumConfigs":          true,
-		"RedoConfig":              true,
-		"BlobstoreConfig":         true,
+		"BootstrapYAMLs":          true,
+		"PodConfigs":              true,
 		"OperatorBootstrapConfig": true,
 	}
 

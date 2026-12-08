@@ -22,7 +22,7 @@ func TestKernelConfigStateBeforeKernelYieldsNoRecordTenants(t *testing.T) {
 	if got := k.Proto(); got != nil {
 		t.Fatalf("Proto() before the state client exists = %v, want nil", got)
 	}
-	sc, err := NewServiceConfigProvider(recordTenantsTestDir(t), k.Proto)()
+	sc, err := NewServiceConfigProvider(recordTenantsTestDir(t), k.Proto)(0)
 	if err != nil {
 		t.Fatal(err)
 	}

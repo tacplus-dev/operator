@@ -11,7 +11,7 @@ import (
 // to <cfgDir>/configs/. These files are consumed by Helm chart generation or
 // directly mounted into containers.
 func BuildConfigOutput(cfgDir string) error {
-	dc, err := buildDeployConfigs(cfgDir, nil, nil, nil)
+	dc, err := buildDeployConfigs(cfgDir, nil, nil, nil, 0)
 	if err != nil {
 		return err
 	}
@@ -39,52 +39,11 @@ func writeConfigOutput(cfgDir string, dc *DeployConfigs) error {
 		}
 	}
 
-	t := dc.Cfg.Topology
-	serviceFiles := map[string][]byte{
-		"gateway": dc.GatewayConfig,
-	}
-	for name, data := range dc.EventbusConfigs {
+	// One per pod, keyed as the chart reads it (DeployConfigs.PodConfigs):
+	// the services' shared <svc>.yaml files of before are retired below.
+	serviceFiles := map[string][]byte{}
+	for name, data := range dc.PodConfigs {
 		serviceFiles[name] = data
-	}
-	if len(dc.OpaConfig) > 0 && t.OpaNodes > 0 {
-		serviceFiles["opa"] = dc.OpaConfig
-	}
-	if len(dc.EchoConfig) > 0 && t.EchoNodes > 0 && dc.Cfg.GetOptionalServices().GetEcho() {
-		serviceFiles["echo"] = dc.EchoConfig
-	}
-	if len(dc.MessagingConfig) > 0 && t.MessagingNodes > 0 && dc.Cfg.GetOptionalServices().GetMessaging() {
-		serviceFiles["messaging"] = dc.MessagingConfig
-	}
-	if len(dc.MailboxConfig) > 0 && t.MailboxNodes > 0 && dc.Cfg.GetOptionalServices().GetMailbox() {
-		serviceFiles["mailbox"] = dc.MailboxConfig
-	}
-	for name, data := range dc.StratumConfigs {
-		if len(data) > 0 {
-			serviceFiles[name] = data
-		}
-	}
-	if len(dc.RedoConfig) > 0 {
-		serviceFiles[redoInstanceName] = dc.RedoConfig
-	}
-	if len(dc.BlobstoreConfig) > 0 && t.BlobstoreNodes > 0 && dc.Cfg.GetOptionalServices().GetBlobstore() {
-		serviceFiles["blobstore"] = dc.BlobstoreConfig
-	}
-
-	opt := dc.Cfg.GetOptionalServices()
-	if len(dc.OauthConfig) > 0 && opt.GetOauth() {
-		serviceFiles["oauth"] = dc.OauthConfig
-	}
-	// The application's own services. The in-memory bundle path (BundleFromConfigs)
-	// has always included these; this on-disk path did not, so `build` produced a
-	// portable bundle with NO config for any app service — and `apply --bundle`
-	// then started them with an empty config, which is a startup crash
-	// ("data is null or empty"), not a degraded mode. It went unnoticed because
-	// the one-shot `apply` builds its bundle in memory and was the only path
-	// exercised after app services were introduced.
-	for name, data := range dc.AppConfigs {
-		if len(data) > 0 {
-			serviceFiles[name] = data
-		}
 	}
 
 	for svc, data := range serviceFiles {

@@ -171,6 +171,14 @@ func TestStratumBootstrapAdvertisesItsMember(t *testing.T) {
 		if got := fields["listen_address"]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s listen_address = %v, want %v", key, got, want)
 		}
+		// tacplus#1061: the chassis advertises advertise_host, and the Java
+		// consumer group is named for instance_id, the member's pod name.
+		if got := fields["advertise_host"]; got != host {
+			t.Errorf("%s advertise_host = %v, want %q", key, got, host)
+		}
+		if got, want := fields["instance_id"], strings.SplitN(host, ".", 2)[0]; got != want {
+			t.Errorf("%s instance_id = %v, want %q", key, got, want)
+		}
 	}
 	if _, ok := configs["stratum-acme2"]; ok {
 		t.Error("a bootstrap for a third member of two")
@@ -196,6 +204,14 @@ func TestEventbusBootstrapAdvertisesItsReplica(t *testing.T) {
 		want := map[string]any{"host": host, "port": 8443}
 		if got := fields["listen_address"]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s listen_address = %v, want %v", key, got, want)
+		}
+		// tacplus#1061: the chassis advertises advertise_host. A Deployment's
+		// pod leaves instance_id to its chassis.
+		if got := fields["advertise_host"]; got != host {
+			t.Errorf("%s advertise_host = %v, want %q", key, got, host)
+		}
+		if got, ok := fields["instance_id"]; ok {
+			t.Errorf("%s instance_id = %v, want none", key, got)
 		}
 	}
 	for _, key := range []string{"eventbus", "eventbus2"} {

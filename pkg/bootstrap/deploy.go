@@ -25,34 +25,18 @@ import (
 
 // DeployConfigs holds all generated per-service configurations.
 type DeployConfigs struct {
-	CACertPEM       []byte
-	BootstrapNames  []string
-	BootstrapYAMLs  [][]byte
-	EchoConfig      []byte
-	MessagingConfig []byte
-	MailboxConfig   []byte
-	// AppConfigs holds bootstrap YAML for the application's own services, keyed
-	// by service name. Platform services each have a named field above because
-	// the platform's service set is fixed; an app's is not known until its
-	// config declares it, so those cannot be fields.
-	AppConfigs    map[string][]byte
-	GatewayConfig []byte
-	// EventbusConfigs holds each eventbus replica's bootstrap YAML, keyed
-	// eventbus<i> as the chart reads them (PerReplicaConfig). They differ only
-	// in the host each advertises (listen_address, helm.EventbusReplicaHost).
-	EventbusConfigs map[string][]byte
-	OauthConfig     []byte
-	OpaConfig       []byte
-	// StratumConfigs holds the bootstrap YAML of each member of each tenant's
-	// Stratum, keyed stratum-<tenant><i> (helm.StratumMemberConfigKey). They
-	// differ only in the host each member advertises (listen_address): nothing
-	// in them names the tenant, which kernel derives from the delegate, and the
-	// seeds are state kernel delivers.
-	StratumConfigs  map[string][]byte
-	RedoConfig      []byte
-	BlobstoreConfig []byte
-	GatewayOpts     GatewayOptions
-	Cfg             *protoOperator.Config
+	CACertPEM      []byte
+	BootstrapNames []string
+	BootstrapYAMLs [][]byte
+	// PodConfigs holds the bootstrap YAML of every pod the chart renders but
+	// kernel's, keyed as the chart reads them (helm.BootstrapPod.ConfigKey:
+	// gateway0, eventbus1, stratum-acme0, redo0, tenantecho-acme0). A
+	// service's pods differ only in their own fields: advertise_host, a
+	// StatefulSet member's instance_id, and eventbus's and stratum's
+	// listen_address host (podConfig).
+	PodConfigs  map[string][]byte
+	GatewayOpts GatewayOptions
+	Cfg         *protoOperator.Config
 	// Kernel is the kernel Config every node's bootstrap is built from, its
 	// defaults applied: what the chart must agree with kernel on (its Raft
 	// port, helm.KernelRaftPort) comes from here.
@@ -70,12 +54,15 @@ type DeployConfigs struct {
 // BuildDeployConfigs loads config from cfgDir, generates crypto if needed, builds all
 // per-service configs, and returns them in a DeployConfigs struct.
 func BuildDeployConfigs(cfgDir string) (*DeployConfigs, error) {
-	return buildDeployConfigs(cfgDir, nil, nil, nil)
+	return buildDeployConfigs(cfgDir, nil, nil, nil, 0)
 }
 
 // buildDeployConfigs is BuildDeployConfigs with kernel's delegates extended by
 // recordTenants, whose tids recordTids gives (see buildKernelConfigProto).
-func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTenants []string, recordTids map[string]string) (*DeployConfigs, error) {
+// gateways, when not 0, is the number of gateway replicas the chart renders in
+// place of topology.gateway_nodes (--gateways, or the reconciler's
+// helm.GatewayReplicas), so there is a bootstrap for each.
+func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTenants []string, recordTids map[string]string, gateways int32) (*DeployConfigs, error) {
 	cfg, err := LoadConfig(cfgDir)
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
@@ -281,19 +268,11 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	for _, name := range cfg.GetLlmCredentialServices() {
 		llmCredentialTargets[name] = true
 	}
-	// One config per DEPLOYED instance, not per service name: a tenant-owned
-	// service's pods are named "<svc>-<tenant>" and each looks its config up
-	// under that name. The config bytes are identical — nothing in a service's
-	// bootstrap config names its tenant; kernel derives that from the delegate.
-	tenantOwned, err := tenantOwnedServices()
-	if err != nil {
-		return nil, fmt.Errorf("reading tenant-owned services from registry: %w", err)
-	}
-	pinnedTenant, err := pinnedTenantServices()
-	if err != nil {
-		return nil, fmt.Errorf("reading pinned-tenant services from registry: %w", err)
-	}
-	appConfigs := map[string][]byte{}
+	// One base per service: a tenant-owned service's instances
+	// ("<svc>-<tenant>") read the same bytes but for their pod's own fields
+	// (podConfigs) — nothing in a service's bootstrap config names its tenant;
+	// kernel derives that from the delegate.
+	bases := map[string][]byte{}
 	for _, name := range AppServiceNames(cfg) {
 		var extra func(map[string]any)
 		if cfg.GetLlmCredential() != "" && llmCredentialTargets[name] {
@@ -305,9 +284,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		if err != nil {
 			return nil, fmt.Errorf("building config for app service %q: %w", name, err)
 		}
-		for _, inst := range serviceInstances(cfg, name, tenantOwned, pinnedTenant) {
-			appConfigs[inst.InstanceName()] = y
-		}
+		bases[name] = y
 	}
 
 	gatewayOpts := LoadGatewayOptions(filepath.Join(cfgDir, "services"))
@@ -427,22 +404,13 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		return nil, err
 	}
 
-	// One per eventbus replica: its Java chassis advertises listen_address.host
-	// in its health, and its hostname when that is 0.0.0.0, the bare eventbus0
-	// that resolves in the platform namespace alone. Every tenant's tenantecho
-	// dialled eventbus0:8443 and failed (seatrials deploy AB, #61). So each names
-	// its replica's own Service in full, as SERVICE_ADVERTISE_HOST does; its gRPC
-	// server binds the port on every address all the same.
-	eventbusConfigs := map[string][]byte{}
-	for i := range chartCfg.GetTopology().GetEventbusNodes() {
-		host := helm.EventbusReplicaHost(chartCfg, i)
-		data, err := buildSvc("eventbus", func(f map[string]any) {
-			f["listen_address"] = map[string]any{"host": host, "port": int64(8443)}
-		})
-		if err != nil {
-			return nil, err
-		}
-		eventbusConfigs[fmt.Sprintf("eventbus%d", i)] = data
+	// eventbus's listen_address names its replica (podConfig), as stratum's
+	// does: below.
+	eventbusConfigYAML, err := buildSvc("eventbus", func(f map[string]any) {
+		f["listen_address"] = map[string]any{"host": "0.0.0.0", "port": int64(8443)}
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// msggateway, anthropic and openai used to have their configs built here.
@@ -468,31 +436,17 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// spec.member_port, tacplus#212; seatrials, 2026-11-27: every stratum pod
 	// ended "grpcconfig.member_port.listen_address and target_address are
 	// required"). The member port listens where the chart sends the members
-	// (the seed_members' port) and forwards to Hazelcast on loopback.
-	//
-	// One per member of each tenant's Stratum, as the chart reads them
-	// (helm.StratumMemberConfigKey): its Java chassis advertises
-	// listen_address.host in its health, and its bare hostname when that is
-	// 0.0.0.0, which kernel refuses (seatrials, 2026-11-29, #61: "must be a valid
-	// IP address or FQDN, got: stratum-alpha-0"). So each names its member under
-	// the headless Service; its gRPC server binds the port on every address all
-	// the same.
-	stratumConfigs := map[string][]byte{}
-	for _, tenant := range helm.StratumTenants(chartCfg) {
-		for i := range helm.StratumMembers(chartCfg) {
-			host := helm.StratumMemberHost(chartCfg, tenant, i)
-			data, err := buildSvc(stratumServiceName, func(f map[string]any) {
-				f["listen_address"] = map[string]any{"host": host, "port": int64(8443)}
-				f["member_port"] = map[string]any{
-					"listen_address": map[string]any{"host": "0.0.0.0", "port": int64(helm.StratumMemberPort)},
-					"target_address": map[string]any{"host": "127.0.0.1", "port": int64(helm.StratumMemberTargetPort)},
-				}
-			})
-			if err != nil {
-				return nil, err
-			}
-			stratumConfigs[helm.StratumMemberConfigKey(tenant, i)] = data
+	// (the seed_members' port) and forwards to Hazelcast on loopback. Its
+	// listen_address names its member (podConfig).
+	stratumConfigYAML, err := buildSvc(stratumServiceName, func(f map[string]any) {
+		f["listen_address"] = map[string]any{"host": "0.0.0.0", "port": int64(8443)}
+		f["member_port"] = map[string]any{
+			"listen_address": map[string]any{"host": "0.0.0.0", "port": int64(helm.StratumMemberPort)},
+			"target_address": map[string]any{"host": "127.0.0.1", "port": int64(helm.StratumMemberTargetPort)},
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// timedb and graphdb went to the boneyard 2026-08-25 (BIG GOAL 3, first
@@ -504,14 +458,24 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		return nil, err
 	}
 
-	// blobstore is a StatefulSet on the generic chassis: its per-ordinal
-	// config Secrets copy this one bootstrap, exactly as stratum's do.
-	var blobstoreConfigYAML []byte
-	if opt := cfg.GetOptionalServices(); opt.GetBlobstore() && cfg.GetTopology().GetBlobstoreNodes() > 0 {
-		blobstoreConfigYAML, err = buildSvc("blobstore", nil)
-		if err != nil {
-			return nil, err
-		}
+	// blobstore is a StatefulSet on the generic chassis: its members' config
+	// Secrets differ only in their pod's own fields, as stratum's do.
+	blobstoreConfigYAML, err := buildSvc("blobstore", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	for name, data := range map[string][]byte{
+		"echo": echoConfigYAML, "messaging": messagingConfigYAML, "mailbox": mailboxConfigYAML,
+		"gateway": gatewayConfigYAML, "eventbus": eventbusConfigYAML, "oauth": oauthConfigYAML,
+		"opa": opaConfigYAML, stratumServiceName: stratumConfigYAML, redoServiceName: redoConfigYAML,
+		"blobstore": blobstoreConfigYAML,
+	} {
+		bases[name] = data
+	}
+	podConfigs, err := buildPodConfigs(chartCfg, gateways, bases)
+	if err != nil {
+		return nil, err
 	}
 
 	// Per-node kernel bootstrap configs.
@@ -551,17 +515,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		CACertPEM:               caCertPEM,
 		BootstrapNames:          bootstrapNames,
 		BootstrapYAMLs:          bootstrapYAMLs,
-		EchoConfig:              echoConfigYAML,
-		MessagingConfig:         messagingConfigYAML,
-		MailboxConfig:           mailboxConfigYAML,
-		AppConfigs:              appConfigs,
-		GatewayConfig:           gatewayConfigYAML,
-		EventbusConfigs:         eventbusConfigs,
-		OauthConfig:             oauthConfigYAML,
-		OpaConfig:               opaConfigYAML,
-		StratumConfigs:          stratumConfigs,
-		RedoConfig:              redoConfigYAML,
-		BlobstoreConfig:         blobstoreConfigYAML,
+		PodConfigs:              podConfigs,
 		GatewayOpts:             gatewayOpts,
 		Cfg:                     cfg,
 		Kernel:                  kernelConfig,
@@ -662,8 +616,9 @@ func FilterTopology(t *protoOperator.Topology, allowed map[string]bool) {
 }
 
 // ServiceConfigValues converts a DeployConfigs into a Helm values map.
-// Each entry is keyed by service name and contains {"config": yaml-string},
-// matching the {{ .Values.<svc>.config }} field in the chart templates.
+// Each entry is keyed by pod (kernel0, gateway0, stratum-acme1) and contains
+// {"config": yaml-string}, matching the {{ index .Values "<key>" "config" }}
+// lookups in the chart templates.
 func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 	vals := map[string]interface{}{}
 
@@ -672,56 +627,23 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 		vals[fmt.Sprintf("kernel%d", i)] = map[string]interface{}{"config": string(bsYAML)}
 	}
 
-	for _, pair := range []struct {
-		name string
-		data []byte
-	}{
-		{"echo", dc.EchoConfig},
-		{"messaging", dc.MessagingConfig},
-		{"mailbox", dc.MailboxConfig},
-		{"gateway", dc.GatewayConfig},
-		{"oauth", dc.OauthConfig},
-		{"opa", dc.OpaConfig},
-		{redoInstanceName, dc.RedoConfig},
-		{"blobstore", dc.BlobstoreConfig},
-	} {
-		if len(pair.data) > 0 {
-			vals[pair.name] = map[string]interface{}{"config": string(pair.data)}
-		}
-	}
-
-	// Each eventbus replica and each tenant's Stratum member, keyed as the
-	// chart reads them.
-	for name, data := range dc.EventbusConfigs {
-		if len(data) > 0 {
-			vals[name] = map[string]interface{}{"config": string(data)}
-		}
-	}
-	for name, data := range dc.StratumConfigs {
-		if len(data) > 0 {
-			vals[name] = map[string]interface{}{"config": string(data)}
-		}
-	}
-
-	// The application's own services, keyed the same way.
-	for name, data := range dc.AppConfigs {
-		if len(data) > 0 {
-			vals[name] = map[string]interface{}{"config": string(data)}
-		}
+	// Every other pod's, keyed as the chart reads it.
+	for name, data := range dc.PodConfigs {
+		vals[name] = map[string]interface{}{"config": string(data)}
 	}
 
 	return vals
 }
 
 // NewServiceConfigProvider returns a reconciler.ServiceConfigProvider that calls
-// BuildDeployConfigs(cfgDir) on each invocation. If cfgDir is empty or the
+// BuildDeployConfigs(cfgDir), with the chart's gateway count, on each invocation. If cfgDir is empty or the
 // config directory is not yet fully initialized, it returns nil values (no override).
 //
 // records, when non-nil, returns kernel's ConfigState as of this pass. The
 // tenants it records that operator.yaml does not list (recordTenants) get
 // their kernel delegates in memory and come back as ServiceConfigs.Tenants for
 // the chart; nothing is written to the config dir for them.
-func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigState) func() (*reconciler.ServiceConfigs, error) {
+func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigState) reconciler.ServiceConfigProvider {
 	if records == nil {
 		return newServiceConfigProvider(cfgDir, nil)
 	}
@@ -733,9 +655,9 @@ func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigS
 // Records): no record tenant can then exist that this operator approved, so
 // the pass reports ServiceConfigs.RecordsRefused, with operator.yaml's tenants
 // alone, and TenantsComplete stays false (a refusal is not a read).
-func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.ConfigState, error)) func() (*reconciler.ServiceConfigs, error) {
+func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.ConfigState, error)) reconciler.ServiceConfigProvider {
 	var pkiCache *protoOperator.PKI
-	return func() (*reconciler.ServiceConfigs, error) {
+	return func(gateways int32) (*reconciler.ServiceConfigs, error) {
 		if cfgDir == "" {
 			return nil, nil
 		}
@@ -759,7 +681,7 @@ func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.Config
 				complete = len(state.GetTenants()) > 0
 			}
 		}
-		dc, err := buildDeployConfigs(cfgDir, pkiCache, tenants, tids)
+		dc, err := buildDeployConfigs(cfgDir, pkiCache, tenants, tids, gateways)
 		if err != nil {
 			return nil, err
 		}
