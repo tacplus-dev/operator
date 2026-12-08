@@ -101,6 +101,12 @@ func init() {
 
 // Execute runs the root cobra command.
 func Execute() error {
+	defer func() {
+		if temporaryUniConfigDir != "" {
+			os.RemoveAll(temporaryUniConfigDir)
+			temporaryUniConfigDir = ""
+		}
+	}()
 	return rootCmd.Execute()
 }
 

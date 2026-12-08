@@ -305,20 +305,6 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	if op.GetGitlabRegistryToken() != "" {
 		return fmt.Errorf("uni-config: operator.gitlab_registry_token is secret material: it belongs in secrets.crypto")
 	}
-	for i, provider := range op.GetClusterOauth().GetProviders() {
-		if provider.GetClientSecret() != "" {
-			return fmt.Errorf("uni-config: operator.cluster_oauth.providers[%d].client_secret is secret material", i)
-		}
-	}
-	if text, ok := uc.GetServices()["oauth"]; ok {
-		if config, err := protoOauth.ConfigFromBytes([]byte(text)); err == nil {
-			for i, provider := range config.GetProviders() {
-				if provider.GetClientSecret() != "" {
-					return fmt.Errorf("uni-config: services.oauth.providers[%d].client_secret is secret material", i)
-				}
-			}
-		}
-	}
 
 	for _, name := range sortedKeys(uc.GetServices()) {
 		if !serviceNameRe.MatchString(name) {

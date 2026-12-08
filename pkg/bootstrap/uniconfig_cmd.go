@@ -66,6 +66,8 @@ func setHome(dir string) error {
 	return nil
 }
 
+var temporaryUniConfigDir string
+
 // expandUniConfigFlag expands --uni-config, when set, into the config
 // directory every command reads.
 func expandUniConfigFlag(cmd *cobra.Command, args []string) error {
@@ -91,6 +93,7 @@ func expandUniConfigFlag(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		temporaryUniConfigDir = tmp
 		dir = tmp
 	}
 	if err := ExpandUniConfig(uc, dir); err != nil {

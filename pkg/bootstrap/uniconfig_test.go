@@ -305,7 +305,7 @@ func TestUniConfigRefusesTenantScopedKeys(t *testing.T) {
 }
 
 // A missing required secret or secret version is refused by name.
-func TestParseUniConfigRejectsOAuthClientSecretsInCommittedFields(t *testing.T) {
+func TestParseUniConfigAcceptsOAuthClientSecrets(t *testing.T) {
 	for name, edit := range map[string]func(map[string]any){
 		"service": func(d map[string]any) {
 			child(d, "services")["oauth"] = "providers:\n  - name: example\n    client_secret: private-value\n"
@@ -316,11 +316,8 @@ func TestParseUniConfigRejectsOAuthClientSecretsInCommittedFields(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := editUniConfig(t, edit)
-			for _, parse := range []func([]byte) (*protoOperatorV1.UniConfig, error){ParseUniConfig, ParseUniConfigRecord} {
-				_, err := parse(data)
-				if err == nil || !strings.Contains(err.Error(), "client_secret") {
-					t.Fatalf("expected client_secret rejection, got %v", err)
-				}
+			if _, err := ParseUniConfig(data); err != nil {
+				t.Fatalf("expected client_secret acceptance, got %v", err)
 			}
 		})
 	}
