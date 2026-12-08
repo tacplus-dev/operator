@@ -4,6 +4,16 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A fleet's kernel authorizes the operator's read of its tenant records** (2026-12-08, fleet-seatrials pipeline
+  3169316783): tacplus authorizes a state root's readers as its owner plus the packages that declare a `state_import`
+  of it in the proto set the owner was built from (`stateImportersByRoot`). fleet-seatrials builds its kernel against
+  the fleet's merged protos, which hold no operator.proto (the operator is built separately), so every kernel there
+  answers the operator's read of `kernel.ConfigState` with PermissionDenied. The operator now applies operator.yaml's
+  tenants alone when refused, rather than never upgrading, but it cannot read kernel's records, so it cannot approve a
+  tenant request there (`ApproveTenantRecords` needs the same read) nor render a record tenant. Two shapes: kernel's
+  contract lists the operator in `export_to` AND tacplus authorizes `export_to`'s packages absent from the build (its
+  `validateStateExportTo` already anticipates it: "the importer may be built elsewhere"); or the fleet carries the
+  operator's contract in build/proto, so the kernel is built knowing its importer. Awaiting Jody.
 - **Bring a declared tenant's `oauth.yaml` into kernel's oauth slice** (2026-12-02, #7, ported from SeaBeam's
   `tenant apply`, 0a4a582d, which this repository does not take): `approve-tenant` moves a tenant's request to
   `tenants/<name>/oauth.yaml`, and the operator reads it only for the OPA routing rules (`LoadTenantIdps`). Nothing

@@ -104,6 +104,14 @@ type ServiceConfigs struct {
 	// whose record has not been read yet, and deleting its namespace would
 	// delete its data.
 	TenantsComplete bool
+	// RecordsRefused, when set, says why kernel refuses this operator the
+	// read of its tenant records (PermissionDenied: its contract does not name
+	// the operator as an importer of kernel.ConfigState). No record tenant can
+	// then exist that this operator approved (approval needs the same read),
+	// so the release is applied with operator.yaml's tenants alone; but a
+	// refusal is not a read, so TenantsComplete stays false and no tenant
+	// namespace is deleted.
+	RecordsRefused error
 	// Kernel is the kernel Config the chart's kernel runs with; nil means
 	// kernel's defaults (helm.Generator.WithKernelConfig).
 	Kernel *protoKernel.Config
@@ -145,6 +153,11 @@ type Reconciler struct {
 	// keptReported is what reportKeptClaims last logged, the kept claims by
 	// <namespace>/<statefulset>, so an unchanged set is not logged every pass.
 	keptReported map[string]string
+
+	// recordsRefused is whether the last pass found kernel refusing the
+	// operator the read of its tenant records, so the refusal is logged
+	// when it starts and when it ends, not every pass (noteRecordsRefused).
+	recordsRefused bool
 }
 
 // New creates a Reconciler. Call Run to start the reconciliation loop.
@@ -354,16 +367,12 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 	}
 
 	// The chart installs into the tenant namespaces, so they must exist first.
-	// Without a provider operator.yaml lists every tenant there is.
-	prune := r.configProvider == nil || (sc != nil && sc.TenantsComplete)
+	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
+	r.noteRecordsRefused(sc)
 	if err := r.syncTenantNamespaces(ctx, chartCfg, prune); err != nil {
 		return fmt.Errorf("syncing tenant namespaces: %w", err)
 	}
 
-	// Until kernel's records are read the chart lists operator.yaml's tenants
-	// alone: a running release is left as it is rather than lose the record
-	// tenants' instances (applyRelease).
-	tenantsRead := r.configProvider == nil || sc == nil || sc.TenantsComplete
 	if err := r.apply(ctx, charts, svcValues, tenantsRead); err != nil {
 		return fmt.Errorf("applying charts: %w", err)
 	}
@@ -443,6 +452,37 @@ func countSchedulableNodes(nodes []corev1.Node) (int, bool) {
 		return core, true
 	}
 	return all, false
+}
+
+// RecordsGates says what one pass's read of kernel's tenant records allows.
+// prune: tenant namespaces no tenant names any more may be deleted. Without a
+// provider operator.yaml lists every tenant there is; with one, only a read of
+// kernel's records may delete a namespace (TenantsComplete), never a refusal.
+// tenantsRead: a running release may be upgraded. Until kernel's records are
+// read the chart lists operator.yaml's tenants alone, and a running release is
+// left as it is rather than lose the record tenants' instances (applyRelease);
+// when kernel refuses the read there are no such instances to lose.
+func RecordsGates(hasProvider bool, sc *ServiceConfigs) (prune, tenantsRead bool) {
+	prune = !hasProvider || (sc != nil && sc.TenantsComplete)
+	tenantsRead = !hasProvider || sc == nil || sc.TenantsComplete || sc.RecordsRefused != nil
+	return prune, tenantsRead
+}
+
+// noteRecordsRefused logs when kernel starts or stops refusing the operator
+// the read of its tenant records: once per change, not every pass.
+func (r *Reconciler) noteRecordsRefused(sc *ServiceConfigs) {
+	var refused error
+	if sc != nil {
+		refused = sc.RecordsRefused
+	}
+	switch {
+	case refused != nil && !r.recordsRefused:
+		r.log.Warn("kernel refuses this operator's read of its tenant records; rendering operator.yaml's tenants alone and applying",
+			zap.Error(refused))
+	case refused == nil && r.recordsRefused:
+		r.log.Info("kernel no longer refuses this operator's read of its tenant records")
+	}
+	r.recordsRefused = refused != nil
 }
 
 // apply installs or upgrades the "schematic" Helm release using the in-memory

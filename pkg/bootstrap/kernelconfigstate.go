@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	sm "github.com/tacplus-dev/operator/tacplus/s2sm"
 	"github.com/tacplus-dev/operator/tacplus/s2sm/state/services/config_state"
@@ -20,15 +23,79 @@ import (
 // which recordTenants reads as no record tenants.
 type kernelConfigState struct {
 	client atomic.Pointer[config_state.StateClient]
+	// source, when set, is read instead of client: a test's fake kernel.
+	source kernelRecordsSource
+}
+
+// kernelRecordsSource is what kernelConfigState reads kernel's records
+// through: the generated state client's snapshot, and its stub for the probe.
+type kernelRecordsSource interface {
+	Proto() *protoKernel.ConfigState
+	StateStub() protoKernel.ConfigStateServiceClient
+}
+
+func (k *kernelConfigState) records() kernelRecordsSource {
+	if k.source != nil {
+		return k.source
+	}
+	if c := k.client.Load(); c != nil {
+		return c
+	}
+	return nil
 }
 
 // Proto is the records source NewServiceConfigProvider reads each pass.
 func (k *kernelConfigState) Proto() *protoKernel.ConfigState {
-	c := k.client.Load()
-	if c == nil {
+	src := k.records()
+	if src == nil {
 		return nil
 	}
-	return c.Proto()
+	return src.Proto()
+}
+
+// kernelRefusalProbeTimeout bounds the one read the probe makes: a kernel
+// that does not answer in time is not a refusal.
+var kernelRefusalProbeTimeout = 5 * time.Second
+
+// Records is Proto, and, when the snapshot holds no tenant, whether kernel
+// refuses this operator the read altogether.
+//
+// The generated state client retries a refused watch forever and keeps no
+// error for it (the refusal arrives on the stream's first Recv, which it
+// records as "stream ended"), so an empty snapshot alone cannot tell a kernel
+// that has not answered yet from one whose contract does not name the
+// operator as an importer of kernel.ConfigState. One short read of the same
+// collection through the same stub tells them apart: kernel checks it as the
+// same READ on kernel.ConfigState.tenants as the watch. Only PermissionDenied
+// is a refusal; any other answer (Unavailable, DeadlineExceeded, success)
+// leaves the read pending as before. It is asked again every pass the
+// snapshot is empty, so a kernel upgraded to one that authorizes the read
+// clears the refusal by itself.
+func (k *kernelConfigState) Records() (*protoKernel.ConfigState, error) {
+	src := k.records()
+	if src == nil {
+		return nil, nil
+	}
+	state := src.Proto()
+	if len(state.GetTenants()) > 0 {
+		return state, nil
+	}
+	return state, probeKernelRefusal(src.StateStub())
+}
+
+// probeKernelRefusal reads the size of kernel's tenants collection and
+// returns an error only when kernel refuses that read (PermissionDenied).
+func probeKernelRefusal(stub protoKernel.ConfigStateServiceClient) error {
+	// trace: unrelated: the probe is the reconcile loop's own, made on a
+	// timer; no inbound request causes it.
+	ctx, cancel := context.WithTimeout(context.Background(), kernelRefusalProbeTimeout)
+	defer cancel()
+	_, err := stub.SizeTenants(ctx, &protoKernel.TenantsSizeRequest{})
+	if status.Code(err) != codes.PermissionDenied {
+		return nil
+	}
+	return fmt.Errorf("kernel refuses this operator's read of its tenant records "+
+		"(PermissionDenied: the kernel's contract does not name the operator as an importer of kernel.ConfigState): %w", err)
 }
 
 // kernelIdentityRetryInterval is how long the operator waits after a failed

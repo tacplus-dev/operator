@@ -108,8 +108,9 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error 
 
 	// Kernel's tenant records come from the generated kernel.ConfigState state
 	// client, brought up in the background (startKernelConfigState). Until it
-	// is, the provider renders operator.yaml's tenants only.
-	provider := NewServiceConfigProvider(dir, startKernelConfigState(dir, grpcconfig_pb.BootstrapConfigPath, log).Proto)
+	// is, the provider renders operator.yaml's tenants only; so it does, and
+	// says so, when kernel refuses the operator the read (Records).
+	provider := newServiceConfigProvider(dir, startKernelConfigState(dir, grpcconfig_pb.BootstrapConfigPath, log).Records)
 	pollInterval := upgrade.PollInterval
 	if cfg.Dev {
 		pollInterval = upgrade.DevPollInterval

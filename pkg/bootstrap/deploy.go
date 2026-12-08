@@ -722,6 +722,18 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 // their kernel delegates in memory and come back as ServiceConfigs.Tenants for
 // the chart; nothing is written to the config dir for them.
 func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigState) func() (*reconciler.ServiceConfigs, error) {
+	if records == nil {
+		return newServiceConfigProvider(cfgDir, nil)
+	}
+	return newServiceConfigProvider(cfgDir, func() (*protoKernel.ConfigState, error) { return records(), nil })
+}
+
+// newServiceConfigProvider is NewServiceConfigProvider whose records source
+// also says when kernel refuses this operator the read (kernelConfigState.
+// Records): no record tenant can then exist that this operator approved, so
+// the pass reports ServiceConfigs.RecordsRefused, with operator.yaml's tenants
+// alone, and TenantsComplete stays false (a refusal is not a read).
+func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.ConfigState, error)) func() (*reconciler.ServiceConfigs, error) {
 	var pkiCache *protoOperator.PKI
 	return func() (*reconciler.ServiceConfigs, error) {
 		if cfgDir == "" {
@@ -730,19 +742,22 @@ func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigS
 		var tenants []string
 		var tids map[string]string
 		var complete bool
-		var refused error
+		var refused, recordsRefused error
 		if records != nil {
 			cfg, err := LoadConfig(cfgDir)
 			if err != nil {
 				return nil, err
 			}
-			state := records()
-			tenants, tids, refused = recordTenants(cfg, state)
-			// Only a read of kernel's records may delete a tenant's namespace:
-			// before the first one, the tenants they hold are simply missing.
-			// Kernel always records its reserved people tenant, so a state with
-			// no tenant is not a read yet.
-			complete = len(state.GetTenants()) > 0
+			var state *protoKernel.ConfigState
+			state, recordsRefused = records()
+			if recordsRefused == nil {
+				tenants, tids, refused = recordTenants(cfg, state)
+				// Only a read of kernel's records may delete a tenant's namespace:
+				// before the first one, the tenants they hold are simply missing.
+				// Kernel always records its reserved people tenant, so a state with
+				// no tenant is not a read yet.
+				complete = len(state.GetTenants()) > 0
+			}
 		}
 		dc, err := buildDeployConfigs(cfgDir, pkiCache, tenants, tids)
 		if err != nil {
@@ -761,6 +776,7 @@ func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigS
 			TenantIds:       tids,
 			TenantsComplete: complete,
 			RefusedTenants:  refused,
+			RecordsRefused:  recordsRefused,
 			Kernel:          dc.Kernel,
 		}, nil
 	}
