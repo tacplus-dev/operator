@@ -577,7 +577,7 @@ func TestWatchFileReportsAChange(t *testing.T) {
 	writeTestFile(t, p, "one")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changed := watchFile(ctx, p, 10*time.Millisecond)
+	changed := watchFile(ctx, p, []byte("one"), 10*time.Millisecond)
 
 	select {
 	case <-changed:
@@ -589,6 +589,20 @@ func TestWatchFileReportsAChange(t *testing.T) {
 	case <-changed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("watchFile did not report the change")
+	}
+}
+
+// A refresh between loading the document and starting the watcher must restart.
+func TestWatchFileDetectsChangeBeforeWatchStarts(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "uni-config")
+	writeTestFile(t, p, "new")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changed := watchFile(ctx, p, []byte("loaded"), 10*time.Millisecond)
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchFile missed change after loading")
 	}
 }
 

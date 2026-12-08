@@ -20,6 +20,7 @@ import (
 // into the config directory (--dir, which must be empty, or a private
 // temporary one) before the command runs.
 var uniConfigSource string
+var loadedUniConfig []byte
 
 // homeDir is --home: where the process and the helm SDK keep what they keep
 // under a home (HOME, HELM_CACHE_HOME, HELM_CONFIG_HOME, HELM_DATA_HOME), for a
@@ -96,6 +97,7 @@ func expandUniConfigFlag(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	configDir = dir
+	loadedUniConfig = data
 	return nil
 }
 

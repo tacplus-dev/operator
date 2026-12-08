@@ -156,7 +156,7 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error 
 	// mount) restarts the operator, which renders from it; helm then changes
 	// only the objects whose content changed.
 	if uniConfigSource != "" && uniConfigSource != "-" {
-		changed := watchFile(ctx, uniConfigSource, uniConfigPollInterval)
+		changed := watchFile(ctx, uniConfigSource, loadedUniConfig, uniConfigPollInterval)
 		go func() {
 			select {
 			case <-changed:
@@ -193,12 +193,11 @@ func operatorNamespace(p string) string {
 const uniConfigPollInterval = 30 * time.Second
 
 // watchFile returns a channel that is closed when the content of the file at p
-// differs from what it was when the watch began. It stops with ctx. A file
+// differs from the bytes loaded by the operator. It stops with ctx. A file
 // that cannot be read is not a change: a Secret mount is replaced atomically,
 // and a read between the swap's steps must not restart the operator.
-func watchFile(ctx context.Context, p string, interval time.Duration) <-chan struct{} {
+func watchFile(ctx context.Context, p string, initial []byte, interval time.Duration) <-chan struct{} {
 	changed := make(chan struct{})
-	initial, _ := os.ReadFile(p)
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
