@@ -508,9 +508,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// config Secrets copy this one bootstrap, exactly as stratum's do.
 	var blobstoreConfigYAML []byte
 	if opt := cfg.GetOptionalServices(); opt.GetBlobstore() && cfg.GetTopology().GetBlobstoreNodes() > 0 {
-		// Config.peers: every replica's peer address (blobstore#10, #17).
-		peers := helm.BlobstorePeers(ns, cfg.GetTopology().GetBlobstoreNodes())
-		blobstoreConfigYAML, err = buildSvc("blobstore", func(f map[string]any) { f["peers"] = peers })
+		blobstoreConfigYAML, err = buildSvc("blobstore", nil)
 		if err != nil {
 			return nil, err
 		}
