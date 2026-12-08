@@ -10,9 +10,9 @@ local-binary: generate validate-generated-output
 
 container: generate validate-generated-output
     mkdir -p bin
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X github.com/tacplus-dev/operator/pkg/bootstrap.Version=v1.2.0" -o bin/operator ./cmd/cavalier-operator
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X github.com/tacplus-dev/operator/pkg/bootstrap.Version=v1.2.0" -o bin/operator-linux-arm64 ./cmd/cavalier-operator
     docker buildx build --platform linux/arm64 -t ghcr.io/tacplus-dev/operator:latest --load .
-    rm -f bin/operator
+    rm -f bin/operator-linux-arm64
 
 # Generated-output gate. Every artifact `schematic-operator generate` emits is a
 # serialized proto its consumer validates at boot; this asserts the emitted
@@ -36,6 +36,12 @@ gates: generate
   go vet ./...
   go build ./...
   go test ./... -count=1
+  # The release image copies the binary the gates built for its platform (looper#287: one buildx build for
+  # linux/amd64 and linux/arm64 from what the gates built): the Dockerfile copies bin/operator-linux-${TARGETARCH}
+  # and no other binary from beside it, and the gates build both.
+  grep -qxF 'COPY bin/operator-linux-${TARGETARCH} /schematic-operator' Dockerfile || { echo "Dockerfile: the image must copy the gates' binary for its platform, bin/operator-linux-\${TARGETARCH}" >&2; exit 1; }
+  if grep -E '^(COPY|ADD) ' Dockerfile | grep -vF -e '--from=' | grep -vF -e '${TARGETARCH}'; then echo "Dockerfile: copies a file from beside it that is not per platform" >&2; exit 1; fi
+  for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "bin/operator-linux-$arch" ./cmd/cavalier-operator; done
 
 generate:
   #!/usr/bin/env bash

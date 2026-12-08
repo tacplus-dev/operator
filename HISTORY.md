@@ -57,3 +57,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-07 looper issue Immutable-field repair skips StatefulSets in tenant namespaces, so the Helm upgrade is rejected (#82)
 - 2026-12-07 looper issue Bundle expand then pack loses a service whose name ends in -service (#83)
 - 2026-12-07 looper issue Bundle expand joins bundle keys into paths unchecked, so a name holding ../ escapes the expanded directory (#84)
+- 2026-12-08 looper issue The main release refused the image at publish (bin/operator: not tracked, not built by the gates): the gates build bin/operator-linux-{amd64,arm64}, the Dockerfile copies its platform's by TARGETARCH (tacplus-dev/tacplus#1169, looper#287)
