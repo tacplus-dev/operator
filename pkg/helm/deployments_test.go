@@ -233,6 +233,17 @@ func TestCoopPigeonsRunInTenantNamespaces(t *testing.T) {
 		if !strings.HasSuffix(strings.TrimSpace(binding.Doc), "name: coop\n  namespace: tac-prod") {
 			t.Errorf("%s: RoleBinding does not bind the coop's service account in tac-prod:\n%q", ns, binding.Doc)
 		}
+		// The headless Service each pigeon's advertised name resolves under
+		// (coop#25, option B): the operator's, so the Role grants no Services.
+		svc := findObject(t, objs, "Service", ns, "pigeons")
+		for _, want := range []string{"clusterIP: None", "publishNotReadyAddresses: true", "coop.tacplus.dev/pigeon: \"true\""} {
+			if !strings.Contains(svc.Doc, want) {
+				t.Errorf("%s: pigeons Service lacks %q:\n%s", ns, want, svc.Doc)
+			}
+		}
+		if strings.Contains(role.Doc, `"services"`) {
+			t.Errorf("%s: pigeons Role grants Services, which the operator renders for the coop:\n%s", ns, role.Doc)
+		}
 	}
 	role := findObject(t, objs, "Role", "tac-prod-a1b2c3d4", "coop-pigeons")
 	if strings.Contains(role.Doc, `"rolebindings"`) || strings.Contains(role.Doc, `"roles"`) {

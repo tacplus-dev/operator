@@ -1958,6 +1958,37 @@ subjects:
 `, svc.Name, ns, svc.ServiceAccountName, nsRef(svc)))
 }
 
+// pigeonsServiceName is the headless Service in each namespace pigeons run in,
+// and pigeonPodLabel the label the coop puts on every pigeon pod, which the
+// Service selects (tacplus-dev/coop#25, option B: the operator owns the
+// Service, the coop needs no Service grant). The coop gives each pigeon's pod
+// hostname pigeon-<run> and subdomain pigeonsServiceName, and writes
+// <hostname>.pigeons.<ns>.svc.cluster.local into the pigeon's bootstrap as
+// advertise_host (tacplus#1061): the name a pigeon advertises resolves only
+// while this Service exists. publishNotReadyAddresses: the record must exist
+// before the pod is Ready, at its first health report.
+const (
+	pigeonsServiceName = "pigeons"
+	pigeonPodLabel     = "coop.tacplus.dev/pigeon"
+)
+
+// pigeonsServiceYAML is the headless Service pigeonsServiceName in ns.
+func pigeonsServiceYAML(ns string) []byte {
+	return []byte(fmt.Sprintf(`apiVersion: v1
+kind: Service
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+  labels:
+    {{- include "schematic.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    %[3]s: "true"
+`, pigeonsServiceName, ns, pigeonPodLabel))
+}
+
 // addPigeonsRBAC lets the coop svc run pigeons in each tenant's namespace
 // (the coop's pigeons_namespace per tenant, #3): a tenant-owned coop instance
 // in its own tenant's, a shared coop in every tenant's. The tenant namespace
@@ -1992,6 +2023,9 @@ func (g *Generator) addPigeonsRBAC(charts *Charts, cfg *protoOperator.Config, sv
 	for _, tenant := range tenants {
 		buf.WriteString("---\n")
 		buf.Write(pigeonsRBACYAML(svc, namespaces[tenant]))
+		// One Service per namespace, whichever coops run pigeons there: the
+		// file is the namespace's, so two coops render it once.
+		charts.Files[fmt.Sprintf("templates/pigeons/%s-service.yaml", namespaces[tenant])] = pigeonsServiceYAML(namespaces[tenant])
 	}
 	charts.Files[fmt.Sprintf("templates/%s/pigeons-rbac.yaml", svc.Name)] = buf.Bytes()
 	return nil
