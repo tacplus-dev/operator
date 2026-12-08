@@ -239,12 +239,16 @@ func TestOperatorChartForADeployment(t *testing.T) {
 // filesystem. Everything the operator writes is a volume: /config (the
 // uni-config expanded) and /tmp (os.MkdirTemp, the helm SDK's homes, --home).
 func TestOperatorChartHardensThePod(t *testing.T) {
+	bundle := map[string]interface{}{"bundle": "c2VydmljZXMK"}
 	for _, tc := range []struct {
 		name string
 		vals map[string]interface{}
+		init bool
 	}{
-		{"default", map[string]interface{}{}},
-		{"deployment", map[string]interface{}{"operator": map[string]interface{}{"deployment": "prod"}}},
+		{"default", map[string]interface{}{}, false},
+		{"bundle", map[string]interface{}{"config": bundle}, true},
+		{"deployment", map[string]interface{}{"operator": map[string]interface{}{"deployment": "prod"}}, false},
+		{"deployment and bundle", map[string]interface{}{"operator": map[string]interface{}{"deployment": "prod"}, "config": bundle}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, dep := renderOperatorChart(t, tc.vals)
@@ -266,6 +270,9 @@ func TestOperatorChartHardensThePod(t *testing.T) {
 			}
 
 			containers := append(slices.Clone(pod.InitContainers), pod.Containers...)
+			if got := len(pod.InitContainers) == 1; got != tc.init {
+				t.Errorf("init containers = %d, want the extract-config one: %v", len(pod.InitContainers), tc.init)
+			}
 			for _, c := range containers {
 				sc := c.SecurityContext
 				if sc == nil {
@@ -308,8 +315,27 @@ func TestOperatorChartHardensThePod(t *testing.T) {
 				}
 			}
 			if !slices.Contains(op.Args, "--home=/tmp") {
-				t.Errorf("operator container: args %v do not keep its homes under /tmp (--home=/tmp)", op.Args)
+				t.Errorf("operator container: args %v do not keep its homes under /tmp", op.Args)
 			}
 		})
+	}
+}
+
+// TestOperatorChartPinsTheInitImage (#41, trivy KSV-0125): the extract-config
+// init container runs a busybox image pinned by digest, not the mutable
+// busybox:latest, so what extracts the operator's config bundle cannot change
+// under the chart.
+func TestOperatorChartPinsTheInitImage(t *testing.T) {
+	_, dep := renderOperatorChart(t, map[string]interface{}{"config": map[string]interface{}{"bundle": "c2VydmljZXMK"}})
+	if len(dep.Spec.Template.Spec.InitContainers) != 1 {
+		t.Fatalf("init containers = %d, want the extract-config one", len(dep.Spec.Template.Spec.InitContainers))
+	}
+	image := dep.Spec.Template.Spec.InitContainers[0].Image
+	name, digest, pinned := strings.Cut(image, "@sha256:")
+	if !pinned || len(digest) != 64 {
+		t.Errorf("extract-config image %q is not pinned by a sha256 digest", image)
+	}
+	if !strings.HasPrefix(name, "busybox:") || strings.HasSuffix(name, ":latest") {
+		t.Errorf("extract-config image %q, want busybox at a release tag", image)
 	}
 }

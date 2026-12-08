@@ -1763,6 +1763,92 @@ func TestGenerateRendersNoLetsencrypt(t *testing.T) {
 // port on the HEADLESS Service `blobstore-1.blobstore:8081` would not resolve;
 // without the PVC the blobs would live on an ephemeral filesystem and every write
 // would still succeed.
+func TestBlobstoreLegacyRendersAMirroredStatefulSetPair(t *testing.T) {
+	charts := generateTestChart(t, &protoOperator.Config{
+		Namespace: "schematic",
+		Topology: &protoOperator.Topology{
+			KernelNodes:    1,
+			BlobstoreNodes: 2,
+		},
+		OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
+	})
+
+	ss := chartFile(t, charts, "templates/blobstore/statefulset.yaml")
+	if !strings.Contains(ss, "kind: StatefulSet") {
+		t.Fatalf("blobstore must be a StatefulSet:\n%s", ss)
+	}
+	if !strings.Contains(ss, "replicas: 2") {
+		t.Errorf("blobstore must render 2 replicas — the mirror is a pair:\n%s", ss)
+	}
+	if !strings.Contains(ss, "volumeClaimTemplates") {
+		t.Errorf("blobstore must own a volumeClaimTemplate; each pod holds its own copy of every blob:\n%s", ss)
+	}
+	for _, want := range []string{"name: bytes", "name: peer"} {
+		if !strings.Contains(ss, want) {
+			t.Errorf("the StatefulSet is missing container port %q:\n%s", want, ss)
+		}
+	}
+	// The peer list names both pods at their stable per-pod DNS, this pod's own
+	// included: the service picks itself out by hostname.
+	if !strings.Contains(ss, "BLOBSTORE_PEERS") {
+		t.Errorf("the StatefulSet does not carry BLOBSTORE_PEERS; neither pod would find the other:\n%s", ss)
+	}
+	for _, want := range []string{"blobstore-0.blobstore.schematic.svc.cluster.local:8081", "blobstore-1.blobstore.schematic.svc.cluster.local:8081"} {
+		if !strings.Contains(ss, want) {
+			t.Errorf("BLOBSTORE_PEERS does not name %s:\n%s", want, ss)
+		}
+	}
+	// And NOT the blobstore0 form a Deployment would use — that name resolves to
+	// nothing for a StatefulSet.
+	if strings.Contains(ss, "blobstore0.blobstore") {
+		t.Errorf("BLOBSTORE_PEERS uses the Deployment pod-name form, which never resolves:\n%s", ss)
+	}
+
+	headless := chartFile(t, charts, "templates/blobstore/service-headless.yaml")
+	if !strings.Contains(headless, "clusterIP: None") {
+		t.Errorf("blobstore has no headless Service, so per-pod DNS would not exist:\n%s", headless)
+	}
+	for _, want := range []string{"name: peer", "port: 8081", "name: bytes", "port: 8080"} {
+		if !strings.Contains(headless, want) {
+			t.Errorf("the headless Service is missing %q — a peer could not reach that port:\n%s", want, headless)
+		}
+	}
+
+	// The gateway reaches the bytes port through the per-replica ClusterIP Service.
+	svc := chartFile(t, charts, "templates/blobstore/service-0.yaml")
+	if !strings.Contains(svc, "name: bytes") || !strings.Contains(svc, "port: 8080") {
+		t.Errorf("the per-replica Service does not publish the bytes port; the gateway could not proxy /b/:\n%s", svc)
+	}
+
+	// blobstore's config is a plain ConfigMap. It carries no key material: the
+	// upload token is raw randomness verified by a record lookup, so there is no
+	// signing key to package. It WAS a Secret when it carried token_hmac_key, and
+	// that field no longer exists (decided 2026-09-27).
+	cm := chartFile(t, charts, "templates/blobstore/configmap-0.yaml")
+	if !strings.Contains(cm, "kind: ConfigMap") {
+		t.Errorf("blobstore's config is not a ConfigMap:\n%s", cm)
+	}
+	if _, ok := charts.Files["templates/blobstore/secret-0.yaml"]; ok {
+		t.Error("blobstore's config is still packaged as a Secret; it holds no key material")
+	}
+	// And no chart file names a signing key for it anywhere.
+	for path, body := range charts.Files {
+		if strings.Contains(string(body), "token_hmac_key") || strings.Contains(string(body), "tokenHmacKey") {
+			t.Errorf("%s references an upload-token signing key; no such key exists", path)
+		}
+	}
+
+	// Nothing is exposed outside the cluster: neither byte path has a
+	// LoadBalancer, because the gateway owns the edge.
+	for path, body := range charts.Files {
+		if strings.Contains(path, "blobstore") && strings.Contains(string(body), "type: LoadBalancer") {
+			t.Errorf("%s exposes blobstore outside the cluster; the gateway is the only route to it", path)
+		}
+	}
+}
+
+// TestBlobstoreRendersNothingWhenDisabled — it costs two PersistentVolumeClaims,
+// so a cluster that has not asked for it must not get them.
 func TestBlobstoreRendersAMirroredStatefulSetPair(t *testing.T) {
 	g := New("test", "1.2", nil, nil, nil)
 	g.SetSecrets(&protoOperatorV1.Secrets{})

@@ -32,7 +32,7 @@ import (
 func runOperator(cmd *cobra.Command, args []string) error {
 	dir := resolveConfigDir()
 
-	cfg, err := LoadConfig(dir)
+	cfg, err := loadOperatorConfig(dir)
 	if err != nil {
 		return err
 	}
@@ -58,6 +58,15 @@ func runOperator(cmd *cobra.Command, args []string) error {
 	default: // IN_CLUSTER
 		return runInCluster(dir, cfg, log)
 	}
+}
+
+func loadOperatorConfig(dir string) (*protoOperator.Config, error) {
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		return nil, err
+	}
+	shellLocalImages(cfg)
+	return cfg, nil
 }
 
 func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error {

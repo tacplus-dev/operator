@@ -737,3 +737,26 @@ func TestUniConfigFlagExpandsIntoTheConfigDir(t *testing.T) {
 		t.Errorf("expandUniConfigFlag of a bad document = %v, want it to name servcies", err)
 	}
 }
+
+func TestLegacyLocalImagesFallback(t *testing.T) {
+	dir, cfg := kmakerRetiredFixture(t)
+	t.Setenv("SCHEMATIC_LOCAL_IMAGES", "registry.example:5000")
+	loaded, err := loadOperatorConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.GetLocalImages() != "registry.example:5000" {
+		t.Fatalf("local images = %q", loaded.GetLocalImages())
+	}
+	cfg.LocalImages = "configured.example"
+	if err := SaveSettings(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = loadOperatorConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.GetLocalImages() != "configured.example" {
+		t.Fatalf("configured registry overridden: %q", loaded.GetLocalImages())
+	}
+}
