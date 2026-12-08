@@ -1,10 +1,12 @@
 package helm
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
+	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
 )
 
 func TestLegacyOperatorChartConfigAndImagesRollout(t *testing.T) {
@@ -45,5 +47,32 @@ func TestBlobstoreLegacyPeerEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(string(charts.Files["templates/blobstore/statefulset.yaml"]), "name: BLOBSTORE_PEERS") {
 		t.Fatal("legacy blobstore needs peer environment")
+	}
+}
+
+func TestUniConfigSecretsNeverEnterHelmChart(t *testing.T) {
+	g := New("test", "1.2", nil, nil, nil)
+	g.SetSecrets(&protoOperatorV1.Secrets{OauthAppleSigninKeyP8: "review-secret-value"})
+	charts, err := g.Generate(&protoOperator.Config{Namespace: "schematic", Topology: &protoOperator.Topology{KernelNodes: 1, OauthNodes: 1}}, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range charts.Files {
+		if strings.Contains(string(data), "review-secret-value") || strings.Contains(string(data), base64.StdEncoding.EncodeToString([]byte("review-secret-value"))) {
+			t.Errorf("%s contains a service secret", path)
+		}
+	}
+}
+
+func TestUniConfigBlobstoreKeepsLegacyPeerEnvironment(t *testing.T) {
+	g := New("test", "1.2", nil, nil, nil)
+	g.SetSecrets(&protoOperatorV1.Secrets{})
+	cfg := &protoOperator.Config{Namespace: "schematic", Topology: &protoOperator.Topology{KernelNodes: 1, BlobstoreNodes: 2}, OptionalServices: &protoOperator.OptionalServices{Blobstore: true}}
+	charts, err := g.Generate(cfg, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(charts.Files["templates/blobstore/statefulset.yaml"]), "name: BLOBSTORE_PEERS") {
+		t.Fatal("blobstore needs peer environment for older images")
 	}
 }

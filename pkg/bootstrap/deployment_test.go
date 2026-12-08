@@ -278,3 +278,16 @@ func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
 		}
 	}
 }
+
+func TestBlobstoreBootstrapRemainsCompatibleWithOlderImages(t *testing.T) {
+	cfg := deploymentFixtureConfig()
+	cfg.Topology.BlobstoreNodes = 2
+	cfg.OptionalServices = &protoOperator.OptionalServices{Blobstore: true}
+	dc, err := BuildDeployConfigs(writeDeploymentFixture(t, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(dc.BlobstoreConfig, []byte("peers:")) {
+		t.Fatal("older blobstore images may reject peers in bootstrap")
+	}
+}
