@@ -1,0 +1,38 @@
+{{- if .Values.config }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: schematic-operator-config
+  namespace: {{ include "schematic-operator.namespace" . }}
+  labels:
+    {{- include "schematic-operator.labels" . | nindent 4 }}
+data:
+  operator.yaml: {{ .Values.config.settings | quote }}
+  {{- if .Values.config.images }}
+  images.yaml: {{ .Values.config.images | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: schematic-operator-crypto
+  namespace: {{ include "schematic-operator.namespace" . }}
+  labels:
+    {{- include "schematic-operator.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  crypto.yaml: {{ .Values.config.crypto | quote }}
+{{- if .Values.config.bundle }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: schematic-operator-bundle
+  namespace: {{ include "schematic-operator.namespace" . }}
+  labels:
+    {{- include "schematic-operator.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  config-bundle.tar.gz.b64: {{ .Values.config.bundle | quote }}
+{{- end }}
+{{- end }}

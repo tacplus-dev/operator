@@ -41,10 +41,10 @@ operator:
       cpu: 500m
       memory: 2Gi
 
-# The operator's configuration is not a value of this chart: the operator reads
-# only the uni-config Secret, "uni-config" in its namespace, which the
-# deployment's pipeline assembles and applies (#17; docs/uni-config.md). Helm
-# values would store its secrets in the release record.
+# The uni-config Secret is the default input (#17; docs/uni-config.md).
+# Existing installations can continue to supply config.settings, config.crypto,
+# config.bundle and config.images until their pipeline applies the uni-config.
+# Legacy Helm values containing secrets are stored in the release record.
 
 # registryToken, when set, creates a "gitlab-registry" docker-registry Secret in the
 # schematic-operator namespace so the operator pod (and auto-upgrade) can pull from
