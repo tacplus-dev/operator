@@ -432,6 +432,9 @@ func AssembleUniConfig(dir string) (*protoOperatorV1.UniConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	if secrets == nil {
+		secrets = &protoOperatorV1.Secrets{}
+	}
 	// secrets.crypto is crypto.yaml's shape holding every secret of the
 	// operator's Config, wherever the dir kept it (operator.yaml may hold the
 	// registry token).
@@ -633,12 +636,11 @@ func writeFileAll(p string, data []byte) error {
 }
 
 // LoadServiceSecrets reads the services' own Secrets messages from an expanded
-// uni-config. A directory without the file (one not expanded from a
-// uni-config) has none, and their Secrets render with empty keys.
+// uni-config. A directory without the file uses pipeline-owned Secrets.
 func LoadServiceSecrets(dir string) (*protoOperatorV1.Secrets, error) {
 	data, err := os.ReadFile(filepath.Join(dir, ServiceSecretsFile))
 	if os.IsNotExist(err) {
-		return &protoOperatorV1.Secrets{}, nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", ServiceSecretsFile, err)

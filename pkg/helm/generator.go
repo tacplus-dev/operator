@@ -260,6 +260,14 @@ func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools
 	// this library: which harness, if any, a fleet runs is the deployment's
 	// choice (Jody, 2026-10-23: operator is a library; it does not know the
 	// upstream services a fleet will carry).
+	if g.secrets == nil {
+		manifest, err := pipelineSecretsConfigMap(services)
+		if err != nil {
+			return nil, err
+		}
+		charts.Files["templates/pipeline-secrets.yaml"] = manifest
+	}
+
 	// A deployment acts only in its own namespaces; everything cluster-scoped
 	// is the cluster pipeline's (#3).
 	if err := checkNoClusterScopedObjects(charts); err != nil {
@@ -535,15 +543,16 @@ type secretEnvVar struct {
 	// upper-snaked — so it must be taken from the generated helper, not spelled
 	// by hand here. An env var only until the generated Secrets reader takes a
 	// file (tacplus-dev/tacplus#262).
-	EnvName string
+	EnvName string `json:"env"`
 	// Key is the entry inside the Secret. One Secret per service holds every one
 	// of its secret fields.
-	Key string
+	Key string `json:"key"`
 	// Value is the field's value, from the uni-config's secrets (#17). It is
 	// rendered into the service's Secret and nowhere else: not helm values, not
 	// kernel's seed. Empty renders the key empty, which the service reads as
 	// "not configured".
-	Value string
+	Value          string `json:"-"`
+	GitLabVariable string `json:"gitlabVariable"`
 }
 
 type serviceSpec struct {
@@ -625,7 +634,8 @@ type serviceSpec struct {
 	// Secret, read by that service's pods and nowhere else. EnvName is the name
 	// tacplus's generated <Msg>FromEnvVar reads, so it is derived from the proto
 	// package and message, never invented here.
-	SecretEnvVars []secretEnvVar
+	SecretEnvVars   []secretEnvVar
+	PipelineSecrets bool
 	// PerReplicaConfig, if true, gives each replica its own values.yaml config key
 	// (kernel0, kernel1, …) instead of sharing one key named for the service.
 	//
@@ -1325,9 +1335,10 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 		// Sign in with Apple's .p8 key: oauth.Secrets.apple_signin_key_p8, which
 		// tacplus's generated SecretsFromEnvVar reads from this variable.
 		SecretEnvVars: []secretEnvVar{{
-			EnvName: "PROTO_SERVICES_OAUTH_SECRETS_APPLE_SIGNIN_KEY_P8",
-			Key:     "apple_signin_key_p8",
-			Value:   g.secrets.GetOauthAppleSigninKeyP8(),
+			EnvName:        "PROTO_SERVICES_OAUTH_SECRETS_APPLE_SIGNIN_KEY_P8",
+			Key:            "apple_signin_key_p8",
+			Value:          g.secrets.GetOauthAppleSigninKeyP8(),
+			GitLabVariable: "APPLE_SIGNIN_KEY_P8",
 		}}}))
 
 	// Echo sample service — disabled by default. Stateless, no S2S deps, so it
@@ -1355,9 +1366,10 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			// mailbox.Secrets.gmail_service_account_json, which tacplus's generated
 			// SecretsFromEnvVar reads from this variable.
 			SecretEnvVars: []secretEnvVar{{
-				EnvName: "PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON",
-				Key:     "gmail_service_account_json",
-				Value:   g.secrets.GetMailboxGmailServiceAccountJson(),
+				EnvName:        "PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON",
+				Key:            "gmail_service_account_json",
+				Value:          g.secrets.GetMailboxGmailServiceAccountJson(),
+				GitLabVariable: "CREW_MAIL_SA_KEY_JSON",
 			}}}))
 	}
 
@@ -1480,6 +1492,10 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	out := svcs[:0]
 	for _, s := range svcs {
 		if s.Replicas > 0 {
+			s.PipelineSecrets = g.secrets == nil
+			if s.Name == "blobstore" && s.PipelineSecrets {
+				s.ExtraEnvVars = fmt.Sprintf("        - name: BLOBSTORE_PEERS\n          value: %q\n", strings.Join(BlobstorePeers(deployment.PlatformNamespace(cfg), topo.BlobstoreNodes), ","))
+			}
 			out = append(out, s)
 		}
 	}
@@ -2043,6 +2059,9 @@ func bootstrapConfigPathMount(volume, file string) string {
 // service. Named for the service, not the pod: a set of pods delivered a field
 // this way has to agree on it, and a per-ordinal Secret could differ.
 func secretEnvSecretName(svc serviceSpec) string {
+	if svc.PipelineSecrets {
+		return svc.Name + "-pipeline-secrets"
+	}
 	return svc.Name + "-secrets"
 }
 
@@ -2092,6 +2111,58 @@ func secretEnvChecksumLine(svc serviceSpec) string {
 		fmt.Fprintf(h, "%d:%s%d:%s", len(e.Key), e.Key, len(e.Value), e.Value)
 	}
 	return fmt.Sprintf("        checksum/secrets: %q\n", hex.EncodeToString(h.Sum(nil)))
+}
+
+// pipelineSecretsConfigMapName is the ConfigMap the deployment pipeline reads to
+// learn which Secrets to write.
+const pipelineSecretsConfigMapName = "schematic-pipeline-secrets"
+
+// pipelineSecret is one entry of that manifest: a Secret the pipeline writes,
+// the GitLab variable behind each of its keys, and the workloads to restart
+// when its content changes (env from a secretKeyRef is read once, at container
+// start).
+type pipelineSecret struct {
+	Name      string         `json:"name"`
+	Workloads []string       `json:"workloads"`
+	Entries   []secretEnvVar `json:"entries"`
+}
+
+// pipelineSecretsConfigMap renders the manifest of every SecretEnvVars Secret
+// the chart references, so the pipeline iterates over it instead of hardcoding
+// a list per secret. It is always rendered, empty when no enabled service
+// declares one, so a missing ConfigMap means an older operator, not "nothing
+// to write".
+func pipelineSecretsConfigMap(svcs []serviceSpec) ([]byte, error) {
+	secrets := []pipelineSecret{}
+	for _, svc := range svcs {
+		if len(svc.SecretEnvVars) == 0 {
+			continue
+		}
+		workloads := []string{}
+		if svc.IsStatefulSet {
+			workloads = []string{"statefulset/" + svc.Name}
+		} else {
+			for i := range int(svc.Replicas) {
+				workloads = append(workloads, fmt.Sprintf("deployment/%s%d", svc.Name, i))
+			}
+		}
+		secrets = append(secrets, pipelineSecret{Name: secretEnvSecretName(svc), Workloads: workloads, Entries: svc.SecretEnvVars})
+	}
+	manifest, err := json.MarshalIndent(secrets, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return []byte(fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: %s
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "schematic.labels" . | nindent 4 }}
+data:
+  secrets.json: |
+%s
+`, pipelineSecretsConfigMapName, indentLines(string(manifest), "    "))), nil
 }
 
 // configVolumeSource renders the volume source for a service's config volume:
@@ -2265,7 +2336,7 @@ func (g *Generator) addService(charts *Charts, cfg *protoOperator.Config, svc se
 	if svc.ServiceAccountName != "" {
 		charts.Files[fmt.Sprintf("templates/%s/serviceaccount.yaml", svc.Name)] = serviceAccountYAML(svc.ServiceAccountName, ns)
 	}
-	if len(svc.SecretEnvVars) > 0 {
+	if len(svc.SecretEnvVars) > 0 && !svc.PipelineSecrets {
 		charts.Files[fmt.Sprintf("templates/%s/secrets.yaml", svc.Name)] = secretEnvSecret(svc, ns)
 	}
 	// Kernel's TokenReview right was a ClusterRole and ClusterRoleBinding

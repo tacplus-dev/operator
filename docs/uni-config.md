@@ -149,7 +149,8 @@ does carry is rendered from a uni-config field, or is one the services still rea
 | `KERNEL_K8S_TOKEN_AUDIENCE` | not yet: only kernel reads it (tacplus-dev/kernel#93) |
 | `JDK_JAVA_OPTIONS`, `GOMEMLIMIT` | not yet: runtime sizing the operator derives; Jody's decision puts it in the uni-config per service (PROPOSALS.md) |
 | `POD_NAME`, `NODE_NAME` (downward API) | not yet: the chassis' pod identity, which tacplus still reads from env (tacplus-dev/tacplus#1061) |
-| `NODE_MODE`, `STRATUM_*`, `BLOBSTORE_PEERS`, `SERVICE_CONFIG` | gone: `NODE_MODE` had no reader; stratum's seeds are kernel-delivered state (#2); blobstore reads `Config.peers` (blobstore#10); letsencrypt is retired (#21) |
+| `BLOBSTORE_PEERS` | operator topology and namespace: retained for older blobstore images; newer images also read `Config.peers` (blobstore#10) |
+| `NODE_MODE`, `STRATUM_*`, `SERVICE_CONFIG` | gone: `NODE_MODE` had no reader; stratum's seeds are kernel-delivered state (#2); letsencrypt is retired (#21) |
 | `SCHEMATIC_OPERATOR_DIR`, `POD_NAMESPACE`, `SCHEMATIC_LOCAL_IMAGES`, `HOME`, `HELM_*_HOME` (operator pod) | gone: `--dir`, the service account's namespace mount, `Config.local_images`, `--home`. The CLI still honours `SCHEMATIC_OPERATOR_DIR` and `SCHEMATIC_LOCAL_IMAGES` from the shell that runs it. |
 
 The check that a fleet's pods carry exactly what their uni-config says is `deploy/checks.sh` in the deployment's

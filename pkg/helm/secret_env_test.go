@@ -157,10 +157,15 @@ func TestServiceSecretChangeRollsOnlyItsService(t *testing.T) {
 // No service secrets in the uni-config still renders each declarer's Secret,
 // its keys present and empty, which the services read as "not configured".
 func TestServiceSecretsAbsentRenderEmptyKeys(t *testing.T) {
-	charts := generateTestChart(t, &protoOperator.Config{
+	g := New("test", "1.2", nil, nil, nil)
+	g.SetSecrets(&protoOperatorV1.Secrets{})
+	charts, err := g.Generate(&protoOperator.Config{
 		Namespace: "schematic",
 		Topology:  &protoOperator.Topology{KernelNodes: 1, OauthNodes: 1},
-	})
+	}, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var s corev1.Secret
 	decodeManifest(t, renderedManifests(t, charts), "Secret/oauth-secrets", &s)
 	if v, ok := s.Data["apple_signin_key_p8"]; !ok || len(v) != 0 {

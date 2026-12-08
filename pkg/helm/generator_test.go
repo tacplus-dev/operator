@@ -15,6 +15,7 @@ import (
 	k8syaml "sigs.k8s.io/yaml"
 
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
+	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
 )
 
 // A gateway count left at 0 defaults to the cluster's node count, which is
@@ -1763,14 +1764,19 @@ func TestGenerateRendersNoLetsencrypt(t *testing.T) {
 // without the PVC the blobs would live on an ephemeral filesystem and every write
 // would still succeed.
 func TestBlobstoreRendersAMirroredStatefulSetPair(t *testing.T) {
-	charts := generateTestChart(t, &protoOperator.Config{
+	g := New("test", "1.2", nil, nil, nil)
+	g.SetSecrets(&protoOperatorV1.Secrets{})
+	charts, err := g.Generate(&protoOperator.Config{
 		Namespace: "schematic",
 		Topology: &protoOperator.Topology{
 			KernelNodes:    1,
 			BlobstoreNodes: 2,
 		},
 		OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
-	})
+	}, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ss := chartFile(t, charts, "templates/blobstore/statefulset.yaml")
 	if !strings.Contains(ss, "kind: StatefulSet") {

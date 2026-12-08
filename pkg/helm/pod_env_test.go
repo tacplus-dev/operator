@@ -23,6 +23,7 @@ var podEnvSources = map[string]string{
 	"SERVICE_ADVERTISE_HOST": "operator.deployment (or operator.namespace): the pod's cluster FQDN",
 	"HOSTNAME":               "operator.deployment (or operator.namespace): the same FQDN, for the Rust chassis",
 	"WEB_ROOT":               "operator.web_root (dev mode)",
+	"BLOBSTORE_PEERS":        "operator.topology.blobstore_nodes and namespace, for older blobstore images",
 	"PROTO_SERVICES_OAUTH_SECRETS_APPLE_SIGNIN_KEY_P8":          "secrets.oauth_apple_signin_key_p8",
 	"PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON": "secrets.mailbox_gmail_service_account_json",
 
