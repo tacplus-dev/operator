@@ -41,6 +41,9 @@ gates: generate
   # and no other binary from beside it, and the gates build both.
   grep -qxF 'COPY bin/operator-linux-${TARGETARCH} /schematic-operator' Dockerfile || { echo "Dockerfile: the image must copy the gates' binary for its platform, bin/operator-linux-\${TARGETARCH}" >&2; exit 1; }
   if grep -E '^(COPY|ADD) ' Dockerfile | grep -vF -e '--from=' | grep -vF -e '${TARGETARCH}'; then echo "Dockerfile: copies a file from beside it that is not per platform" >&2; exit 1; fi
+  # .dockerignore excludes everything but what the Dockerfile copies: the per-platform binaries must reach the context
+  # (the main release's publish of 5369ecb failed with them excluded, 2026-12-08).
+  grep -qxF '!bin/operator-linux-*' .dockerignore || { echo ".dockerignore: must let bin/operator-linux-* into the build context ('!bin/operator-linux-*')" >&2; exit 1; }
   for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "bin/operator-linux-$arch" ./cmd/cavalier-operator; done
 
 generate:

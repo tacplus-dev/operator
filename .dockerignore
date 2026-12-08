@@ -1,4 +1,5 @@
-# The image is one static binary; nothing else in this tree belongs in the
-# build context (tacplus/ alone is tens of MB of generated code).
+# The image is one static binary, the gates' build for its platform
+# (bin/operator-linux-<arch>, Dockerfile); nothing else in this tree belongs in
+# the build context (tacplus/ alone is tens of MB of generated code).
 *
-!bin/operator
+!bin/operator-linux-*
