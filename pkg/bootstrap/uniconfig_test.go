@@ -56,7 +56,6 @@ var pinnedProjects = []string{"kernel", "gateway", "eventbus", "oauth", "opa", "
 func uniConfigFixture(t *testing.T) string {
 	t.Helper()
 	dir, cfg := kmakerRetiredFixture(t)
-	cfg.Tenants = []string{"alpha"}
 	cfg.GitlabRegistryToken = "glpat-registry"
 	cfg.LlmCredential = "sk-shared"
 	cfg.LlmCredentialServices = []string{"llmproxy"}
@@ -266,6 +265,22 @@ func jsonName(name string) string {
 // refused as such, wherever the document comes from, and assemble refuses a
 // config dir that carries a tenant's configuration.
 func TestUniConfigRefusesTenantScopedKeys(t *testing.T) {
+	for _, key := range []string{"tenants", "tenant_ids"} {
+		t.Run("operator."+key, func(t *testing.T) {
+			data := editUniConfig(t, func(d map[string]any) {
+				if key == "tenants" {
+					child(d, "operator")[key] = []any{"alpha"}
+				} else {
+					child(d, "operator")[key] = map[string]any{"alpha": "12345678"}
+				}
+			})
+			for _, parse := range []func([]byte) (*protoOperatorV1.UniConfig, error){ParseUniConfig, ParseUniConfigRecord} {
+				if _, err := parse(data); err == nil || !strings.Contains(err.Error(), "operator."+key) {
+					t.Errorf("operator.%s: expected rejection, got %v", key, err)
+				}
+			}
+		})
+	}
 	for _, key := range tenantScopedFields {
 		t.Run(key, func(t *testing.T) {
 			data := editUniConfig(t, func(d map[string]any) {

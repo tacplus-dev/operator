@@ -288,6 +288,12 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	if err != nil {
 		return err
 	}
+	if len(op.GetTenants()) != 0 {
+		return fmt.Errorf("uni-config: operator.tenants is tenant existence, not deployment configuration")
+	}
+	if len(op.GetTenantIds()) != 0 {
+		return fmt.Errorf("uni-config: operator.tenant_ids is tenant existence, not deployment configuration")
+	}
 	// The committed part carries no secret: each of these is a secret
 	// version's, under secrets.crypto.
 	if op.GetPki() != nil {
