@@ -24,6 +24,8 @@ depends:
   - gateway
   - eventbus
   - opa
+  # The uni-config carries mailbox.Secrets (proto/services/uniconfig.proto).
+  - mailbox
   # stratum: its Config in the holder, and its StratumTenantConfig (the
   # per-tenant seed_members #2 delivers). It used to arrive only through
   # letsencrypt's depends, retired here (#21).
