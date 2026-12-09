@@ -23,10 +23,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -107,7 +109,7 @@ type Generator struct {
 	// fleet's state today.
 	pinnedTenant map[string]string
 	// kernel is the kernel Config the chart's kernel runs with, for what the
-	// chart must agree with it on (its Raft port, KernelRaftPort). May be nil,
+	// chart must agree with it on (its member port, KernelMemberPort). May be nil,
 	// which means kernel's defaults.
 	kernel *protoKernel.Config
 }
@@ -220,12 +222,7 @@ func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools
 		}
 	}
 	for _, svc := range services {
-		if nodePools {
-			svc.NodePool = CorePool
-			if svc.TenantInstance {
-				svc.NodePool = TenantPool
-			}
-		}
+		svc.NodePool = nodePoolFor(svc, nodePools)
 		if err := g.addService(charts, cfg, svc); err != nil {
 			return nil, fmt.Errorf("generating %s templates: %w", svc.Name, err)
 		}
@@ -240,7 +237,7 @@ func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools
 	for _, svc := range services {
 		if svc.Name == "kernel" {
 			charts.Files["templates/kernel/networkpolicy-raft.yaml"] =
-				kernelRaftNetworkPolicy(svc, KernelRaftPort(g.kernel))
+				kernelRaftNetworkPolicy(svc, KernelMemberPort(g.kernel))
 		}
 	}
 	// The runtime test harness (D27) is rendered by the fleet layer, not by
@@ -714,18 +711,6 @@ func serviceAccountLine(svc serviceSpec) string {
 // container that DOES run as root.
 const pvcFsGroupNonRoot = 65532
 
-// archTolerationLines renders the toleration every workload needs to land on an
-// Arm node.
-//
-// The whole fleet is arm64 by design (control/GKE.md: t2a Spot nodes), and GKE
-// taints Arm nodes `kubernetes.io/arch=arm64:NoSchedule`. Without a matching
-// toleration nothing schedules — which is invisible until a node is REPLACED,
-// because an existing pod keeps running on a node that gains a NoSchedule taint.
-//
-// That is exactly how it surfaced: a Spot preemption replaced the node, the new
-// one carried the taint, and 14 of 15 pods went Pending with "1 node(s) had
-// untolerated taint(s)" while the node sat at 25% CPU. The one pod that kept
-// running was cert-manager's acme-solver, which ships this toleration itself.
 // spreadAcrossNodesLines asks the scheduler to place replicas of a service on
 // DIFFERENT nodes.
 //
@@ -774,33 +759,97 @@ func zoneSpreadLines(svc serviceSpec) string {
 `, svc.Name)
 }
 
-func archTolerationLines() string {
-	return `      tolerations:
-      - key: kubernetes.io/arch
-        operator: Equal
-        value: arm64
-        effect: NoSchedule
-`
+// Toleration is one toleration of a pod's, its operator and effect spelled as
+// Kubernetes spells them (Equal, NoSchedule).
+type Toleration struct {
+	Key      string
+	Operator string
+	Value    string
+	Effect   string
 }
 
-// nodePoolLines places the pod on its pool (see NodePoolLabel). It must follow
-// archTolerationLines directly: a tenant instance's toleration of the tenant
-// pool's taint is one more item in the tolerations list that function opens.
-func nodePoolLines(svc serviceSpec) string {
-	if svc.NodePool == "" {
+// Scheduling is where a workload's pods may run: the taints they tolerate and
+// the pool they are pinned to. It is the one source of a pod's placement: the
+// Deployments and StatefulSets render it (schedulingLines), and the coop is
+// told a tenant workload's (TenantScheduling) for the pigeon Jobs it creates
+// at run time (tacplus-dev/operator#89, tacplus-dev/coop#35), so the two
+// cannot drift. Multi-replica anti-affinity (spreadAcrossNodesLines) is not
+// part of it: it spreads replicas, and a Job's single pod has none.
+type Scheduling struct {
+	Tolerations []Toleration
+	// NodeSelector is empty without pools, else NodePoolLabel: the pool.
+	NodeSelector map[string]string
+}
+
+// archToleration is the toleration every workload needs to land on an Arm
+// node.
+//
+// The whole fleet is arm64 by design (control/GKE.md: t2a Spot nodes), and GKE
+// taints Arm nodes `kubernetes.io/arch=arm64:NoSchedule`. Without a matching
+// toleration nothing schedules — which is invisible until a node is REPLACED,
+// because an existing pod keeps running on a node that gains a NoSchedule taint.
+//
+// That is exactly how it surfaced: a Spot preemption replaced the node, the new
+// one carried the taint, and 14 of 15 pods went Pending with "1 node(s) had
+// untolerated taint(s)" while the node sat at 25% CPU. The one pod that kept
+// running was cert-manager's acme-solver, which ships this toleration itself.
+var archToleration = Toleration{Key: "kubernetes.io/arch", Operator: "Equal", Value: "arm64", Effect: "NoSchedule"}
+
+// nodePoolFor is the pool svc is placed on (see NodePoolLabel): none without
+// pools, else the tenant pool for a tenant instance and the core pool for
+// everything else.
+func nodePoolFor(svc serviceSpec, nodePools bool) string {
+	if !nodePools {
 		return ""
 	}
-	var b strings.Builder
-	if svc.NodePool == TenantPool {
-		fmt.Fprintf(&b, `      - key: %s
-        operator: Equal
-        value: %s
-        effect: NoSchedule
-`, NodePoolLabel, TenantPool)
+	if svc.TenantInstance {
+		return TenantPool
 	}
-	fmt.Fprintf(&b, `      nodeSelector:
-        %s: %s
-`, NodePoolLabel, svc.NodePool)
+	return CorePool
+}
+
+// workloadScheduling is svc's Scheduling: the arch toleration always; on a
+// pool (svc.NodePool), a selector for it, and on the tenant pool a toleration
+// of that pool's taint too.
+func workloadScheduling(svc serviceSpec) Scheduling {
+	s := Scheduling{Tolerations: []Toleration{archToleration}}
+	if svc.NodePool == "" {
+		return s
+	}
+	if svc.NodePool == TenantPool {
+		s.Tolerations = append(s.Tolerations, Toleration{Key: NodePoolLabel, Operator: "Equal", Value: TenantPool, Effect: "NoSchedule"})
+	}
+	s.NodeSelector = map[string]string{NodePoolLabel: svc.NodePool}
+	return s
+}
+
+// TenantScheduling is the Scheduling of a tenant instance's pods in a chart
+// Generate renders with nodePools: what a pigeon Job's pod gets, since a
+// pigeon is a tenant's workload.
+func TenantScheduling(nodePools bool) Scheduling {
+	svc := serviceSpec{TenantInstance: true}
+	svc.NodePool = nodePoolFor(svc, nodePools)
+	return workloadScheduling(svc)
+}
+
+// schedulingLines renders svc's Scheduling into its pod template's spec.
+func schedulingLines(svc serviceSpec) string {
+	s := workloadScheduling(svc)
+	var b strings.Builder
+	b.WriteString("      tolerations:\n")
+	for _, t := range s.Tolerations {
+		fmt.Fprintf(&b, `      - key: %s
+        operator: %s
+        value: %s
+        effect: %s
+`, t.Key, t.Operator, t.Value, t.Effect)
+	}
+	if len(s.NodeSelector) > 0 {
+		b.WriteString("      nodeSelector:\n")
+		for _, k := range slices.Sorted(maps.Keys(s.NodeSelector)) {
+			fmt.Fprintf(&b, "        %s: %s\n", k, s.NodeSelector[k])
+		}
+	}
 	return b.String()
 }
 
@@ -1219,7 +1268,10 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// while stratum's 5Gi bound). TestNoVolumeBelowHyperdiskMinimum holds it.
 	svcs := []serviceSpec{
 		{Name: "kernel", Replicas: topo.KernelNodes, Image: g.imageRef(cfg, "kernel"), HasGRPC: true, HasPVC: true, Storage: "4Gi", HasHazelcast: true, ListenPort: 5000, IsStatefulSet: true, OrderedReady: true, KernelBootstrap: true, ConfigHasKeyMaterial: true,
-			ConfigOverrideMount:          true,
+			ConfigOverrideMount: true,
+			// kernel's peers dial its member port at its pod's stable DNS name
+			// (tacplus-dev/kernel#42).
+			NamedPorts:                   []namedPort{{Name: "member", Port: KernelMemberPort(g.kernel)}},
 			ServiceAccountName:           "kernel",
 			AutomountServiceAccountToken: falsePtr(),
 			ServiceAccountTokenProjections: []*serviceAccountTokenProjection{
@@ -2212,57 +2264,66 @@ func configVolumeSource(svc serviceSpec, name string) string {
 	return fmt.Sprintf("        configMap:\n          name: %s-config\n", name)
 }
 
-// KernelRaftPort is the port kernel's Config k binds the Ratis peer of its
-// FencedLock on: its ratis_listener, else kernel's own default for it. k may be
-// nil, which means kernel's defaults.
-func KernelRaftPort(k *protoKernel.Config) int32 {
-	if port := k.GetRatisListener().GetPort(); port != 0 {
+// KernelMemberPort is the port kernel's Config k binds its member port on
+// (tacplus-dev/kernel#42), which carries its FencedLock's Raft traffic: its
+// member_listener, else kernel's own default for it. k may be nil, which means
+// kernel's defaults.
+func KernelMemberPort(k *protoKernel.Config) int32 {
+	if port := k.GetMemberListener().GetPort(); port != 0 {
 		return port
 	}
 	defaults := &protoKernel.Config{}
 	protoKernel.ConfigDefaults(defaults)
-	return defaults.GetRatisListener().GetPort()
+	return defaults.GetMemberListener().GetPort()
 }
 
-// kernelRaftNetworkPolicy admits only kernel's own pods to its Raft port and
-// its Hazelcast member port. It is the one NetworkPolicy the charts render
-// (#24): isolation is the bearer token checked at every door, not the network
+// kernelRaftNetworkPolicy admits only kernel's own pods to its Hazelcast member
+// port. It is the one NetworkPolicy the charts render (#24): isolation is the
+// bearer token checked at every door, not the network
 // (tacplus-dev/roadmap decisions/s2s-never-crosses-tenants-2026-10-31.md,
 // addendum 2026-11-07 (2)), and the exception is a port with no authentication
 // of its own.
 //
-// Interim (tacplus-dev/roadmap:items/fenced-lock-consensus.md, "Decided: the
-// network layer"): kernel's FencedLock runs Ratis's stock gRPC on that port
-// with no TLS and no authentication, so who can open the socket is who can
-// speak Raft to kernel. Remove this policy when tacplus-dev/kernel#42 moves the
-// Raft traffic behind the authenticated member port on loopback
-// (tacplus-dev/tacplus#212) and retires the port.
-//
-// Kernel's Hazelcast member port (5001) is the same case (#30; tacplus-dev/roadmap
+// Kernel's Hazelcast member port (5001) is that case (#30; tacplus-dev/roadmap
 // decisions/s2s-never-crosses-tenants-2026-10-31.md, addendum 2026-11-10): its
 // member protocol has no authentication of its own and kernel's state lives
-// there, so it too admits only kernel's own pods, until kernel's member
-// traffic moves behind the member port as stratum's has.
+// there, so it admits only kernel's own pods, until kernel's member traffic
+// moves behind the member port as stratum's has (tacplus-dev/kernel#47).
+//
+// The policy was first for kernel's Raft port (ratis_listener, 5002; the
+// interim of tacplus-dev/roadmap:items/fenced-lock-consensus.md, "Decided: the
+// network layer"), where Ratis's stock gRPC ran with no TLS and no
+// authentication. tacplus-dev/kernel#42 moved the Raft traffic behind kernel's
+// member port (member_listener, memberPort), which admits a peer by its token
+// as gRPC does; nothing listens on 5002 any more, so the policy names it no
+// longer. Its name stays kernel-raft, so an upgrade replaces the policy in
+// place.
 //
 // A bare podSelector peer means this namespace, which is kernel's own: the
 // platform namespace tac-<deployment> in a deployment, where every kernel of
 // the deployment runs, so only the same deployment's kernel (Jody, 2026-11-07:
 // cluster-to-cluster is not supported yet). Selecting kernel turns on
 // default-deny for every port this policy does not name, so it names the rest
-// of what kernel serves, to every source: its gRPC port, which checks the
-// caller's token, and the health port the kubelet probes.
-func kernelRaftNetworkPolicy(svc serviceSpec, raftPort int32) []byte {
+// of what kernel serves, to every source: its gRPC port and its member port,
+// which check the caller's token, and the health port the kubelet probes.
+func kernelRaftNetworkPolicy(svc serviceSpec, memberPort int32) []byte {
 	listenPort := svc.ListenPort
 	if listenPort == 0 {
 		listenPort = 5000
 	}
-	kernelOnly := fmt.Sprintf(`    - protocol: TCP
-      port: %d
-`, raftPort)
+	// A rule with no ports admits every port, so the kernel-only rule is
+	// rendered only with a port to name.
+	kernelOnly := ""
 	if svc.HasHazelcast {
-		kernelOnly += fmt.Sprintf(`    - protocol: TCP
+		kernelOnly = fmt.Sprintf(`  # The Hazelcast member port: kernel's own pods only.
+  - from:
+    - podSelector:
+        matchLabels:
+          app: %s
+    ports:
+    - protocol: TCP
       port: %d
-`, stratumHazelcastPort)
+`, svc.Name, stratumHazelcastPort)
 	}
 	return []byte(fmt.Sprintf(`apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -2278,19 +2339,16 @@ spec:
   policyTypes:
   - Ingress
   ingress:
-  # Raft (FencedLock) and the Hazelcast member port: kernel's own pods only.
-  - from:
-    - podSelector:
-        matchLabels:
-          app: %s
-    ports:
-%s  # gRPC (the token is the door) and the kubelet's health probe: every source.
+%s  # gRPC and the member port (the token is the door) and the kubelet's health
+  # probe: every source.
   - ports:
     - protocol: TCP
       port: %d
     - protocol: TCP
       port: %d
-`, svc.Name, nsRef(svc), svc.Name, svc.Name, kernelOnly, listenPort, grpcHealthProbePort))
+    - protocol: TCP
+      port: %d
+`, svc.Name, nsRef(svc), svc.Name, kernelOnly, listenPort, memberPort, grpcHealthProbePort))
 }
 
 // edgeServiceYAML renders the public entry of a service with a public port
@@ -2615,8 +2673,7 @@ spec:
 		bootstrapEnv := `        - name: BOOTSTRAP_CONFIG
           value: /bootstrap/bootstrap.yaml
 `
-		ssBuf.WriteString(archTolerationLines())
-		ssBuf.WriteString(nodePoolLines(svc))
+		ssBuf.WriteString(schedulingLines(svc))
 		ssBuf.WriteString(spreadAcrossNodesLines(svc))
 		ssBuf.WriteString(zoneSpreadLines(svc))
 		ssBuf.WriteString(fmt.Sprintf(`      containers:
@@ -2776,7 +2833,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.name
-`, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, archTolerationLines()+nodePoolLines(svc)+spreadAcrossNodesLines(svc), pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
+`, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, schedulingLines(svc)+spreadAcrossNodesLines(svc), pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
 			// The replica's own ClusterIP Service (addService), which reaches
 			// this pod alone.
 			deployBuf.WriteString(advertiseHostEnvLine(svc, deployment.ServiceHost(name, ns)))

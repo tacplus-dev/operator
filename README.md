@@ -11,12 +11,13 @@ SPIFFE subject naming its tenant or `/system`), so a tenant's service is refused
 network lets through (tacplus-dev/roadmap decisions/s2s-never-crosses-tenants-2026-10-31.md, addendum 2026-11-07 (2)).
 The chart renders no NetworkPolicy to isolate deployments or tenants (#24).
 
-The one exception is a protocol with no authentication of its own: kernel's Raft port (unauthenticated Ratis gRPC) and
-kernel's Hazelcast member port (an unauthenticated member protocol holding kernel's state; #30, the decision's addendum
-of 2026-11-10), which the `kernel-raft` NetworkPolicy opens to kernel's own pods only, in the deployment's platform
-namespace where every kernel of the deployment runs. Kernel's gRPC port and health port stay open to every source. The
-policy goes when tacplus-dev/kernel#42 moves Raft behind the authenticated member port on loopback
-(tacplus-dev/tacplus#212) and kernel's member traffic follows stratum's there.
+The one exception is a protocol with no authentication of its own: kernel's Hazelcast member port (an unauthenticated
+member protocol holding kernel's state; #30, the decision's addendum of 2026-11-10), which the `kernel-raft`
+NetworkPolicy opens to kernel's own pods only, in the deployment's platform namespace where every kernel of the
+deployment runs. Kernel's gRPC port, its member port (its Config's `member_listener`, 5003 by default, which carries
+Raft since tacplus-dev/kernel#42 and admits a peer by its token) and its health port stay open to every source; the
+retired Raft port (5002) is open to none. The policy goes when kernel's Hazelcast member traffic follows Raft behind
+the member port (tacplus-dev/kernel#47), as stratum's did.
 
 ## A StatefulSet scaled to 0 keeps its volumes
 

@@ -115,6 +115,7 @@ func TestCoopYAMLPigeonsNamespaceBesideADeploymentIsRefused(t *testing.T) {
 	for field, yaml := range map[string]string{
 		"pigeons_namespace":  "pigeons_namespace: schematic-pigeons\n",
 		"pigeons_namespaces": "pigeons_namespaces:\n  /tenants/acme: somewhere\n",
+		"pigeon_scheduling":  "pigeon_scheduling:\n  node_selector:\n    somewhere: else\n",
 	} {
 		_, err := BuildDeployConfigs(writeCoopDeploymentFixture(t, yaml))
 		if err == nil {

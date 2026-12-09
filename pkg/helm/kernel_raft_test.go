@@ -3,9 +3,12 @@ package helm
 import (
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
@@ -98,13 +101,15 @@ func ruleAdmits(t *testing.T, ns string, rule networkingv1.NetworkPolicyIngressR
 
 var kernelPod = map[string]string{"app": "kernel"}
 
-// Kernel's Raft port carries unauthenticated gRPC until kernel#42, and its
-// Hazelcast member port an unauthenticated member protocol holding kernel's
-// state (#30): in a deployment only kernel's own pods reach either. Its gRPC
-// port, whose door is the token, and its health port admit every source (#24).
-func TestKernelRaftPortAdmitsOnlyKernelPodsInADeployment(t *testing.T) {
+// Kernel's Hazelcast member port carries an unauthenticated member protocol
+// holding kernel's state (#30): in a deployment only kernel's own pods reach
+// it. Its gRPC port and its member port, whose door is the token (kernel#42),
+// and its health port admit every source (#24). The retired Raft port (5002)
+// is admitted to no one: nothing listens there since kernel#42.
+func TestKernelPolicyInADeployment(t *testing.T) {
 	objs := renderedObjects(t, generateDeployment(t, deploymentConfig("prod")))
 	raft := int(protoKernel.DefaultRatisListenerPort)
+	member := int(protoKernel.DefaultMemberListenerPort)
 	hz := int(protoKernel.DefaultHazelcastListenerPort)
 
 	np := decodePolicy(t, findObject(t, objs, "NetworkPolicy", "tac-prod", "kernel-raft"))
@@ -118,11 +123,14 @@ func TestKernelRaftPortAdmitsOnlyKernelPodsInADeployment(t *testing.T) {
 		port int
 		want bool
 	}{
-		{"kernel to raft", platformPod("tac-prod", "kernel"), raft, true},
-		{"gateway to raft", platformPod("tac-prod", "gateway0"), raft, false},
-		{"tenant to raft", tenantPod("prod", "tac-prod-a1b2c3d4"), raft, false},
-		{"other deployment to raft", platformPod("tac-dev", "kernel"), raft, false},
-		{"node to raft", node, raft, false},
+		{"kernel to member", platformPod("tac-prod", "kernel"), member, true},
+		{"gateway to member", platformPod("tac-prod", "gateway0"), member, true},
+		{"tenant to member", tenantPod("prod", "tac-prod-a1b2c3d4"), member, true},
+		{"other deployment to member", platformPod("tac-dev", "kernel"), member, true},
+		{"node to member", node, member, true},
+		{"kernel to retired raft", platformPod("tac-prod", "kernel"), raft, false},
+		{"gateway to retired raft", platformPod("tac-prod", "gateway0"), raft, false},
+		{"node to retired raft", node, raft, false},
 		{"gateway to grpc", platformPod("tac-prod", "gateway0"), 5000, true},
 		{"tenant to grpc", tenantPod("prod", "tac-prod-a1b2c3d4"), 5000, true},
 		{"other deployment to grpc", platformPod("tac-dev", "gateway0"), 5000, true},
@@ -151,15 +159,17 @@ func TestKernelRaftPortAdmitsOnlyKernelPodsInADeployment(t *testing.T) {
 	}
 }
 
-// Without a deployment (one namespace) the same ports are kernel's alone; its
-// gRPC port and its health port admit every source.
-func TestKernelRaftPortAdmitsOnlyKernelPodsInOneNamespace(t *testing.T) {
+// Without a deployment (one namespace) the Hazelcast port is kernel's alone;
+// its gRPC, member and health ports admit every source, the retired Raft port
+// no one.
+func TestKernelPolicyInOneNamespace(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
 		Topology:  &protoOperator.Topology{KernelNodes: 3, GatewayNodes: 1},
 	})
 	objs := renderedObjects(t, charts)
 	raft := int(protoKernel.DefaultRatisListenerPort)
+	member := int(protoKernel.DefaultMemberListenerPort)
 	hz := int(protoKernel.DefaultHazelcastListenerPort)
 	for _, c := range []struct {
 		name string
@@ -167,9 +177,11 @@ func TestKernelRaftPortAdmitsOnlyKernelPodsInOneNamespace(t *testing.T) {
 		port int
 		want bool
 	}{
-		{"kernel to raft", platformPod("schematic", "kernel"), raft, true},
-		{"gateway to raft", platformPod("schematic", "gateway0"), raft, false},
-		{"other namespace's kernel to raft", platformPod("elsewhere", "kernel"), raft, false},
+		{"kernel to member", platformPod("schematic", "kernel"), member, true},
+		{"gateway to member", platformPod("schematic", "gateway0"), member, true},
+		{"other namespace to member", platformPod("elsewhere", "gateway0"), member, true},
+		{"node to member", node, member, true},
+		{"kernel to retired raft", platformPod("schematic", "kernel"), raft, false},
 		{"gateway to grpc", platformPod("schematic", "gateway0"), 5000, true},
 		{"other namespace to grpc", platformPod("elsewhere", "gateway0"), 5000, true},
 		{"kernel to hazelcast", platformPod("schematic", "kernel"), hz, true},
@@ -183,26 +195,56 @@ func TestKernelRaftPortAdmitsOnlyKernelPodsInOneNamespace(t *testing.T) {
 	}
 }
 
-// The port is kernel's Config.ratis_listener, never the operator's own guess.
-func TestKernelRaftPortComesFromKernelConfig(t *testing.T) {
-	kernel := &protoKernel.Config{RatisListener: &protoHost.Host{Host: "0.0.0.0", Port: 6002}}
+// The member port is kernel's Config.member_listener, never the operator's own
+// guess: the policy admits it, and kernel's pods and Services publish it.
+func TestKernelMemberPortComesFromKernelConfig(t *testing.T) {
+	kernel := &protoKernel.Config{MemberListener: &protoHost.Host{Host: "0.0.0.0", Port: 6003}}
 	charts, err := New("test", "1.2", nil, map[string]bool{"docmanager": true}, nil).
 		WithKernelConfig(kernel).Generate(deploymentConfig("prod"), 0, false)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	objs := renderedObjects(t, charts)
-	if !admitted(t, objs, "tac-prod", kernelPod, platformPod("tac-prod", "kernel"), 6002) {
-		t.Error("kernel's pods do not reach the configured Raft port")
+	for _, from := range []source{platformPod("tac-prod", "kernel"), tenantPod("prod", "tac-prod-a1b2c3d4"), node} {
+		if !admitted(t, objs, "tac-prod", kernelPod, from, 6003) {
+			t.Errorf("%+v does not reach the configured member port", from)
+		}
 	}
-	if admitted(t, objs, "tac-prod", kernelPod, platformPod("tac-prod", "gateway0"), 6002) {
-		t.Error("the configured Raft port admits a pod that is not kernel")
+	if admitted(t, objs, "tac-prod", kernelPod, platformPod("tac-prod", "gateway0"), int(protoKernel.DefaultMemberListenerPort)) {
+		t.Error("the policy admits kernel's default member port, not the configured one")
 	}
 
-	if got := KernelRaftPort(nil); got != int32(protoKernel.DefaultRatisListenerPort) {
-		t.Errorf("KernelRaftPort(nil) = %d, want kernel's default %d", got, protoKernel.DefaultRatisListenerPort)
+	var ss appsv1.StatefulSet
+	if err := k8syaml.UnmarshalStrict([]byte(findObject(t, objs, "StatefulSet", "tac-prod", "kernel").Doc), &ss); err != nil {
+		t.Fatal(err)
 	}
-	if got := KernelRaftPort(kernel); got != 6002 {
-		t.Errorf("KernelRaftPort = %d, want 6002", got)
+	published := false
+	for _, c := range ss.Spec.Template.Spec.Containers {
+		for _, p := range c.Ports {
+			published = published || (p.Name == "member" && p.ContainerPort == 6003)
+		}
+	}
+	if !published {
+		t.Errorf("kernel's container does not publish the member port 6003: %+v", ss.Spec.Template.Spec.Containers)
+	}
+	for _, name := range []string{"kernel", "kernel-0"} {
+		var svc corev1.Service
+		if err := k8syaml.UnmarshalStrict([]byte(findObject(t, objs, "Service", "tac-prod", name).Doc), &svc); err != nil {
+			t.Fatal(err)
+		}
+		published := false
+		for _, p := range svc.Spec.Ports {
+			published = published || (p.Name == "member" && p.Port == 6003 && p.TargetPort.IntValue() == 6003)
+		}
+		if !published {
+			t.Errorf("Service %s does not publish the member port 6003: %+v", name, svc.Spec.Ports)
+		}
+	}
+
+	if got := KernelMemberPort(nil); got != int32(protoKernel.DefaultMemberListenerPort) {
+		t.Errorf("KernelMemberPort(nil) = %d, want kernel's default %d", got, protoKernel.DefaultMemberListenerPort)
+	}
+	if got := KernelMemberPort(kernel); got != 6003 {
+		t.Errorf("KernelMemberPort = %d, want 6003", got)
 	}
 }

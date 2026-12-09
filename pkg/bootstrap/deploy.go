@@ -38,8 +38,8 @@ type DeployConfigs struct {
 	GatewayOpts GatewayOptions
 	Cfg         *protoOperator.Config
 	// Kernel is the kernel Config every node's bootstrap is built from, its
-	// defaults applied: what the chart must agree with kernel on (its Raft
-	// port, helm.KernelRaftPort) comes from here.
+	// defaults applied: what the chart must agree with kernel on (its member
+	// port, helm.KernelMemberPort) comes from here.
 	Kernel *protoKernel.Config
 
 	// OperatorBootstrapConfig is the operator's OWN chassis grpcconfig.Config —

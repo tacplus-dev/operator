@@ -549,9 +549,9 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 				svcMap = make(map[string]any)
 			}
 			if name == helm.CoopServiceName && opCfg.GetDeployment() != "" {
-				for _, field := range []string{"pigeons_namespace", "pigeons_namespaces"} {
+				for _, field := range []string{"pigeons_namespace", "pigeons_namespaces", "pigeon_scheduling"} {
 					if _, set := svcMap[field]; set {
-						return nil, fmt.Errorf("services/%s.yaml sets %s, but with a deployment the operator renders the coop's pigeons namespaces from its tenants: remove %s from services/%s.yaml", name, field, field, name)
+						return nil, fmt.Errorf("services/%s.yaml sets %s, but with a deployment the operator renders the coop's pigeons namespaces and pigeon scheduling from its tenants: remove %s from services/%s.yaml", name, field, field, name)
 					}
 				}
 			}
@@ -572,6 +572,15 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 	// record tenants too, as the chart's config does, so a tenant created at
 	// run time gets its entry beside its Role.
 	if set, err := setCoopPigeonsNamespaces(holder, matcherCfg); err != nil {
+		return nil, err
+	} else if set {
+		hasHolder = true
+	}
+	// The coop's pigeons are tenant workloads, scheduled as the chart
+	// schedules the deployment's others (#89). A deployment's chart is
+	// rendered without node pools: its operator may not read the cluster's
+	// nodes (reconciler.reconcile), and generate renders with none.
+	if set, err := setCoopPigeonScheduling(holder, matcherCfg, false); err != nil {
 		return nil, err
 	} else if set {
 		hasHolder = true
@@ -643,6 +652,67 @@ func setCoopPigeonsNamespaces(holder *protoServicesConfig.Services, cfg *protoOp
 	for tenant, ns := range deployment.PigeonsNamespaces(cfg, "") {
 		namespaces.Set(protoreflect.ValueOfString(tenantNamespacePrefix+tenant).MapKey(), protoreflect.ValueOfString(ns))
 	}
+	return true, nil
+}
+
+// coopTolerationOperators and coopTaintEffects name, by their proto names in
+// the coop's Config (tacplus-dev/coop#35), the toleration operators and taint
+// effects a helm.Scheduling spells as Kubernetes does.
+var (
+	coopTolerationOperators = map[string]string{
+		"Equal":  "TOLERATION_OPERATOR_EQUAL",
+		"Exists": "TOLERATION_OPERATOR_EXISTS",
+	}
+	coopTaintEffects = map[string]string{
+		"NoSchedule":       "TAINT_EFFECT_NO_SCHEDULE",
+		"PreferNoSchedule": "TAINT_EFFECT_PREFER_NO_SCHEDULE",
+		"NoExecute":        "TAINT_EFFECT_NO_EXECUTE",
+	}
+)
+
+// setCoopPigeonScheduling fills holder's coop_config.pigeon_scheduling
+// (tacplus-dev/coop#35) when cfg names a deployment and runs the coop: the
+// scheduling of a tenant workload in a chart rendered with nodePools
+// (helm.TenantScheduling, the one the tenant Deployments and StatefulSets
+// render), so the pigeon Jobs the coop creates land where the tenant's other
+// pods do (tacplus-dev/operator#89). It replaces whatever was there; with a
+// deployment, services/coop.yaml may not set the field. It reports whether it
+// set anything.
+func setCoopPigeonScheduling(holder *protoServicesConfig.Services, cfg *protoOperator.Config, nodePools bool) (bool, error) {
+	if cfg.GetDeployment() == "" || cfg.GetTopology().GetAppServices()[helm.CoopServiceName] <= 0 {
+		return false, nil
+	}
+	fd := holder.ProtoReflect().Descriptor().Fields().ByName(protoreflect.Name(helm.CoopServiceName + "_config"))
+	if fd == nil || fd.Message() == nil {
+		return false, fmt.Errorf("app_services runs %s, but kernel's services holder has no %s_config entry", helm.CoopServiceName, helm.CoopServiceName)
+	}
+	coop := holder.ProtoReflect().Mutable(fd).Message()
+	schedFd := coop.Descriptor().Fields().ByName("pigeon_scheduling")
+	if schedFd == nil || schedFd.Message() == nil {
+		return false, fmt.Errorf("the %s Config declares no pigeon_scheduling (tacplus-dev/coop#35), which a deployment's pigeon Jobs need to schedule beside its tenant workloads", helm.CoopServiceName)
+	}
+	s := helm.TenantScheduling(nodePools)
+	tolerations := make([]any, 0, len(s.Tolerations))
+	for _, t := range s.Tolerations {
+		op, ok := coopTolerationOperators[t.Operator]
+		if !ok {
+			return false, fmt.Errorf("pigeon_scheduling: toleration %s has operator %q, which the %s Config cannot say", t.Key, t.Operator, helm.CoopServiceName)
+		}
+		effect, ok := coopTaintEffects[t.Effect]
+		if !ok {
+			return false, fmt.Errorf("pigeon_scheduling: toleration %s has effect %q, which the %s Config cannot say", t.Key, t.Effect, helm.CoopServiceName)
+		}
+		tolerations = append(tolerations, map[string]any{"key": t.Key, "operator": op, "value": t.Value, "effect": effect})
+	}
+	m := map[string]any{"tolerations": tolerations}
+	if len(s.NodeSelector) > 0 {
+		m["node_selector"] = s.NodeSelector
+	}
+	sched := coop.NewField(schedFd).Message()
+	if err := unmarshalMapToProto(m, sched.Interface()); err != nil {
+		return false, fmt.Errorf("rendering the %s Config's pigeon_scheduling: %w", helm.CoopServiceName, err)
+	}
+	coop.Set(schedFd, protoreflect.ValueOfMessage(sched))
 	return true, nil
 }
 

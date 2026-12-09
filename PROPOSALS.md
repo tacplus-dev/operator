@@ -186,11 +186,21 @@ the looper then marks it `promoted` or `declined` here with the date.
   `letsencrypt: true` in services/gateway.yaml as a second switch; it is gone with the mode. gateway's Config has no such
   field, so `BuildKernelConfigProto` already refuses the key as unknown (TestBuildKernelConfigRejectsUnknownServiceKey).
 - **Remove the kernel-raft NetworkPolicy when kernel's member traffic is behind the member port** (2026-11-03, #20;
-  2026-11-15, #24): `kernelRaftNetworkPolicy` (pkg/helm/generator.go), the one NetworkPolicy the charts render since #24,
-  admits only kernel's pods to its Raft port (Ratis's unauthenticated gRPC) and its Hazelcast member port (#30).
-  tacplus-dev/kernel#42 moves the Raft traffic behind the authenticated member port and retires the port; once kernel's
-  Hazelcast member traffic follows it there, as stratum's did (tacplus#212, stratum#17), the policy and
-  `helm.KernelRaftPort` go, and the charts render no NetworkPolicy at all.
+  2026-11-15, #24; 2026-12-09, kernel#42): `kernelRaftNetworkPolicy` (pkg/helm/generator.go), the one NetworkPolicy
+  the charts render since #24, admits only kernel's pods to its Hazelcast member port (#30). tacplus-dev/kernel#42
+  moved the Raft traffic behind the authenticated member port (`member_listener`, `helm.KernelMemberPort`, admitted
+  from every source) and retired the Raft port, which the policy names no longer; once kernel's Hazelcast member
+  traffic follows it there (tacplus-dev/kernel#47), as stratum's did (tacplus#212, stratum#17), the policy goes and
+  the charts render no NetworkPolicy at all.
+- **Stop reading kernel's retired `ratis_listener`** (2026-12-09, kernel#42): nothing in the operator reads it any
+  more, but kernel's Config still carries it (field 37) and kernel's ConfigDefaults still fill it, so every kernel
+  bootstrap the operator writes says `ratis_listener: 0.0.0.0:5002`. When kernel drops the field (reserving 37), the
+  regenerated `tacplus/` drops it here with no change to the operator's code.
+- **A named deployment declares its node pools** (2026-12-09, #89): a deployment's operator may not read nodes, so its
+  chart renders without pools and its tenant workloads, and the coop's pigeons (`setCoopPigeonScheduling`, passed
+  `nodePools` false), carry the arch toleration alone. The hub's next step on #89 is for a deployment to declare pool
+  mode (an operator.yaml field); then `Generate` and `buildKernelConfigProto` both take it from there, and the
+  pigeons get the tenant pool's toleration and selector from the same `helm.TenantScheduling`.
 
 ## Promoted / declined
 - **Render redo as one `/system` instance in the platform namespace** (2026-11-28, #57): promoted 2026-11-27 (hub, with
