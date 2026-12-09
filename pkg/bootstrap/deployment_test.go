@@ -273,9 +273,9 @@ func TestOperatorBootstrapNamesItsKernelTokenFile(t *testing.T) {
 }
 
 // Every service the chart gives a kernel identity reads its token's path from
-// its bootstrap config on tacplus 2.8, as the operator does: the chart's
-// KERNEL_K8S_TOKEN_FILE reaches only a 2.6 chassis, so a 2.8 image without
-// k8s_token_file has no identity (tacplus#262, #78). Kernel alone has none.
+// its bootstrap config on tacplus 2.8, as the operator does: the chart sets no
+// KERNEL_K8S_TOKEN_FILE (#17), so an image without k8s_token_file has no
+// identity (tacplus#262, #78). Kernel alone has none.
 func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
 	cfg := deploymentFixtureConfig()
 	cfg.Topology.BlobstoreNodes = 2

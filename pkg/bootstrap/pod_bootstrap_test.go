@@ -276,10 +276,11 @@ func podBootstraps(t *testing.T, objs []renderedChartObject) []podBootstrap {
 // resolves for a platform pod (seatrials, 2026-12-08: every tenantecho and
 // doppelganger crash-looped, no tenant Stratum reached redo-0 or kernel-0).
 // So every pod the chart renders mounts a bootstrap whose advertise_host is
-// the cluster FQDN its SERVICE_ADVERTISE_HOST names, $(POD_NAME) being the
-// member's pod name; a StatefulSet member's instance_id is its pod name, the
-// stable identity its Java chassis' per-instance consumer group is named for
-// (<label>-<pod>, as POD_NAME gave it). kernel is the one exception: its
+// its cluster FQDN (a Deployment pod's own Service, a StatefulSet member's
+// name under its headless Service), and the chart sets no env for it (#17); a
+// StatefulSet member's instance_id is its pod name, the stable identity its
+// Java chassis' per-instance consumer group is named for (<label>-<pod>, as
+// POD_NAME gave it). kernel is the one exception: its
 // bootstrap is a kernel.Config, which has no such field, and kernel
 // registers its own address.
 func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
@@ -310,14 +311,16 @@ func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
 			}
 			continue
 		}
-		advertised, ok := p.env["SERVICE_ADVERTISE_HOST"]
-		if !ok {
-			t.Errorf("%s: no SERVICE_ADVERTISE_HOST", id)
-			continue
+		for _, name := range []string{"SERVICE_ADVERTISE_HOST", "HOSTNAME"} {
+			if v, set := p.env[name]; set {
+				t.Errorf("%s: sets %s=%s, which no chassis reads: its bootstrap's advertise_host says the host (#17)", id, name, v)
+			}
 		}
-		want := strings.ReplaceAll(advertised, "$(POD_NAME)", p.pod)
-		if !strings.HasSuffix(want, "."+p.namespace+".svc.cluster.local") {
-			t.Errorf("%s: SERVICE_ADVERTISE_HOST %q is not a name in its namespace", id, advertised)
+		// A Deployment pod's own ClusterIP Service; a StatefulSet member's
+		// name under its headless Service.
+		want := p.pod + "." + p.namespace + ".svc.cluster.local"
+		if p.kind == "StatefulSet" {
+			want = p.pod + "." + p.workload + "." + p.namespace + ".svc.cluster.local"
 		}
 		var fields map[string]any
 		if err := yaml.Unmarshal([]byte(p.bootstrap), &fields); err != nil || fields == nil {

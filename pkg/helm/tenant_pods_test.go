@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,47 +46,47 @@ func renderedPods(t *testing.T, objs []renderedObject) []renderedPod {
 
 func isTenantNamespace(ns string) bool { return strings.HasPrefix(ns, "tac-prod-") }
 
-// The Go chassis advertises its os.Hostname() in its health unless
-// SERVICE_ADVERTISE_HOST says otherwise, and kernel refuses a host that is not
-// an IP address or an FQDN: a Deployment's pod hostname (doppelganger-alpha0)
-// is neither. Every pod is told the cluster FQDN it is reached at: a
-// Deployment's per-replica Service, a StatefulSet pod's name under its
-// headless Service.
+// A chassis advertises its os.Hostname() in its health unless its bootstrap
+// says otherwise, and kernel refuses a host that is not an IP address or an
+// FQDN: a Deployment's pod hostname (doppelganger-alpha0) is neither, and a
+// StatefulSet member's bare name (redo-0) resolves in no tenant namespace
+// (#61). Every pod's bootstrap names the cluster FQDN it is reached at
+// (BootstrapPods' advertise_host, tacplus#1061): a Deployment's per-replica
+// Service, a StatefulSet member's name under its headless Service. The chart
+// renders that Service, and tells the pod nothing through env: no chassis the
+// fleet builds reads SERVICE_ADVERTISE_HOST or HOSTNAME for it (#17).
 func TestEveryPodAdvertisesItsClusterFQDN(t *testing.T) {
-	objs := renderedObjects(t, generateDeployment(t, deploymentConfig("prod")))
+	cfg := deploymentConfig("prod")
+	objs := renderedObjects(t, generateDeployment(t, cfg))
+	advertised := map[string][]string{}
+	for _, p := range New("test", "1.2", nil, map[string]bool{"docmanager": true}, nil).BootstrapPods(cfg) {
+		advertised[p.Workload] = append(advertised[p.Workload], p.AdvertiseHost)
+	}
 	var tenantPods int
 	for _, p := range renderedPods(t, objs) {
 		if isTenantNamespace(p.Namespace) {
 			tenantPods++
 		}
-		c := p.Spec.Containers[0]
-		var got string
-		var podNameFirst, found bool
-		for _, e := range c.Env {
-			if e.Name == "POD_NAME" && !found {
-				podNameFirst = e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name"
+		for _, e := range p.Spec.Containers[0].Env {
+			if e.Name == "SERVICE_ADVERTISE_HOST" || e.Name == "HOSTNAME" {
+				t.Errorf("%s/%s/%s sets %s: its bootstrap's advertise_host says the host", p.Kind, p.Namespace, p.Name, e.Name)
 			}
-			if e.Name == "SERVICE_ADVERTISE_HOST" {
-				got, found = e.Value, true
-			}
-		}
-		if !found {
-			t.Errorf("%s/%s/%s sets no SERVICE_ADVERTISE_HOST", p.Kind, p.Namespace, p.Name)
-			continue
 		}
 		switch p.Kind {
 		case "Deployment":
-			if want := p.Name + "." + p.Namespace + ".svc.cluster.local"; got != want {
-				t.Errorf("Deployment %s/%s SERVICE_ADVERTISE_HOST = %q, want %q", p.Namespace, p.Name, got, want)
+			workload := strings.TrimRight(p.Name, "0123456789")
+			want := p.Name + "." + p.Namespace + ".svc.cluster.local"
+			if !slices.Contains(advertised[workload], want) {
+				t.Errorf("Deployment %s/%s: no bootstrap advertises %s; %s's advertise %v", p.Namespace, p.Name, want, workload, advertised[workload])
 			}
 			findObject(t, objs, "Service", p.Namespace, p.Name)
 		case "StatefulSet":
-			if want := "$(POD_NAME)." + p.Name + "." + p.Namespace + ".svc.cluster.local"; got != want {
-				t.Errorf("StatefulSet %s/%s SERVICE_ADVERTISE_HOST = %q, want %q", p.Namespace, p.Name, got, want)
+			if p.Name == "kernel" {
+				continue
 			}
-			// $(POD_NAME) expands only from a variable declared before it.
-			if !podNameFirst {
-				t.Errorf("StatefulSet %s/%s: POD_NAME (metadata.name) is not declared before SERVICE_ADVERTISE_HOST", p.Namespace, p.Name)
+			want := p.Name + "-0." + p.Name + "." + p.Namespace + ".svc.cluster.local"
+			if !slices.Contains(advertised[p.Name], want) {
+				t.Errorf("StatefulSet %s/%s: no bootstrap advertises %s; its members advertise %v", p.Namespace, p.Name, want, advertised[p.Name])
 			}
 			headless := decodeService(t, findObject(t, objs, "Service", p.Namespace, p.Name))
 			if headless.Spec.ClusterIP != corev1.ClusterIPNone {
@@ -95,50 +96,6 @@ func TestEveryPodAdvertisesItsClusterFQDN(t *testing.T) {
 	}
 	if tenantPods == 0 {
 		t.Fatal("no pod rendered in a tenant namespace")
-	}
-}
-
-// The Rust chassis (tacplus 2.6) reads no SERVICE_ADVERTISE_HOST: its health
-// advertises $HOSTNAME when its listen_address is a wildcard, and it binds that
-// address, so an FQDN cannot go there. redo advertised its bare redo-0, which
-// no tenant namespace resolves: every tenant Stratum failed to reach redo
-// (seatrials deploy Z, #61). So a Rust service's HOSTNAME is the same FQDN.
-// kernel, stratum, eventbus and blobstore read HOSTNAME as their pod name, to
-// find themselves among their peers: theirs stays the kubelet's.
-func TestRustChassisPodsAdvertiseTheirClusterFQDNThroughHOSTNAME(t *testing.T) {
-	rust := map[string]bool{"redo": true, "gateway": true, "oauth": true, "messaging": true, "mailbox": true}
-	readsPodName := map[string]bool{"kernel": true, "stratum": true, "eventbus": true, "blobstore": true}
-	cfg := deploymentConfig("prod")
-	cfg.Topology.MessagingNodes, cfg.Topology.MailboxNodes = 1, 1
-	cfg.OptionalServices.Messaging, cfg.OptionalServices.Mailbox = true, true
-	seen := map[string]bool{}
-	for _, p := range renderedPods(t, renderedObjects(t, generateDeployment(t, cfg))) {
-		env := map[string]string{}
-		for _, e := range p.Spec.Containers[0].Env {
-			env[e.Name] = e.Value
-		}
-		hostname, set := env["HOSTNAME"]
-		// A Deployment is one per replica, <service><i>.
-		svc := p.Name
-		if p.Kind == "Deployment" {
-			svc = strings.TrimRight(svc, "0123456789")
-		}
-		switch {
-		case rust[svc]:
-			seen[svc] = true
-			if !set || hostname != env["SERVICE_ADVERTISE_HOST"] {
-				t.Errorf("%s %s/%s HOSTNAME = %q (set %v), want its SERVICE_ADVERTISE_HOST %q", p.Kind, p.Namespace, p.Name, hostname, set, env["SERVICE_ADVERTISE_HOST"])
-			}
-		case readsPodName[svc] || strings.HasPrefix(svc, "stratum-"):
-			if set {
-				t.Errorf("%s %s/%s sets HOSTNAME %q: it reads HOSTNAME as its pod name", p.Kind, p.Namespace, p.Name, hostname)
-			}
-		}
-	}
-	for name := range rust {
-		if !seen[name] {
-			t.Errorf("%s not rendered", name)
-		}
 	}
 }
 

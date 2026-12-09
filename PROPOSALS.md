@@ -29,40 +29,20 @@ the looper then marks it `promoted` or `declined` here with the date.
   0.3 will meet the same thing the first time a dependency's contract moves under it. A pin per line belongs in
   tacplus (`tacplus.lock` recording the contracts' and the registry's versions); it is a feature there, awaiting
   design and Jody.
-- **Retire `BOOTSTRAP_CONFIG` and `KERNEL_K8S_TOKEN_FILE`, and deliver secrets at 2.8's `SECRETS_PATH`** (2026-12-02,
-  #78, #75, #17): 2.8's chassis reads its bootstrap from `/etc/tacplus/bootstrap.yaml` and its kernel token's path from
-  `k8s_token_file` (tacplus-dev/tacplus#262). Since #78 every service pod has its bootstrap at that path as well as at
-  the one `BOOTSTRAP_CONFIG` names, and every service bootstrap names its token in `k8s_token_file`, so images built on
-  2.6 and on 2.8 both boot (fleet-seatrials#115). Left for #17's uni-config move: drop both env vars once no service
-  image the operator renders is generated before 2.7; and deliver each service's secret inputs (`SecretEnvVars`, today
-  env from the `<svc>-pipeline-secrets` Secret) as the file 2.8 reads them from, `/etc/tacplus/secrets.yaml`
-  (`grpcconfig`'s `SECRETS_PATH`, "never from the environment"), before any service the operator renders declares
-  one on 2.8. `deploymentTmpl` in `pkg/helm/generator.go` is unused (the Deployment path writes its YAML directly) and
-  still sets `BOOTSTRAP_CONFIG` alone: delete it.
+- **Retire the last `BOOTSTRAP_CONFIG`, and deliver secrets at 2.8's `SECRETS_PATH`** (2026-12-02, #78, #75, #17; narrowed
+  2026-12-09 by #17 step 1): every service pod has its bootstrap at 2.8's `/etc/tacplus/bootstrap.yaml` and names its
+  kernel token in `k8s_token_file` (tacplus-dev/tacplus#262), and the chart no longer sets `KERNEL_K8S_TOKEN_FILE`, nor
+  `BOOTSTRAP_CONFIG` on any pod but two whose images still read it (`serviceSpec.BootstrapEnv`): kernel
+  (`Bootstrap.parseConfigArg`, until kernel#93 is on the fleet) and opa (`main.go` reads its bootstrap policies from the
+  file it names; opa can read `/etc/tacplus/bootstrap.yaml` instead, an opa change). Left: drop those two once their
+  images no longer read it; and deliver each service's secret inputs (`SecretEnvVars`, today env from the
+  `<svc>-pipeline-secrets` Secret) as the file 2.8 reads them from, `/etc/tacplus/secrets.yaml` (#17 step 2).
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes
   kernel's tenants and, on a pruning reconcile, deletes the `TenantNamespace` and so the namespace (with a kept
   `data-redo-restore-0` claim, if #2's render ever ran). Whether it stays reserved, gives up its namespace, or retires
   with its tid still reserved is Jody's decision (tacplus-dev/roadmap decisions/s2s-never-crosses-tenants-2026-10-31.md).
-- **Have every chassis honor `SERVICE_ADVERTISE_HOST`, not only Go's** (2026-11-29, #61): the chart now tells every
-  pod the cluster FQDN its health advertises (`<name>.<ns>.svc.cluster.local` for a Deployment's replica,
-  `$(POD_NAME).<svc>.<ns>.svc.cluster.local` for a StatefulSet member), because kernel refuses a bare hostname and the
-  Go chassis advertises `os.Hostname()` otherwise. In tacplus 2.6 only the Go chassis reads the variable: the Rust one
-  advertises `$HOSTNAME` and the Java one `InetAddress.getLocalHost().getHostName()`, so a Rust or Java service in a
-  Deployment (hostname without a subdomain) would still advertise a bare name (tacplus
-  `pkg/templates/{rust,java}/types/service_manager*`). Stratum, the one Java service the operator renders that is dialled
-  by its health, is covered without it: the Java chassis advertises its bootstrap's `listen_address.host` when it is not
-  0.0.0.0, so each member gets a bootstrap of its own naming its FQDN (#61, deploy V: before it every tenant Stratum died
-  of `got: stratum-alpha-0`). eventbus, Java too, is covered the same way: a bootstrap per replica, `eventbus<i>`,
-  naming its own Service in full (#61, deploy AB: every tenantecho dialled the bare `eventbus0:8443`). The Rust services the operator renders (redo, gateway, oauth, messaging, mailbox) are
-  covered by `HOSTNAME` set to the same FQDN (`AdvertisesHostname`; #61, deploy Z: every tenant Stratum failed to reach
-  redo at its bare `redo-0:8443`); the Rust chassis binds its `listen_address`, so an FQDN cannot go there. Not covered:
-  an app or tenant service on the Rust chassis, whose language the operator does not know (llmproxy is one). How the
-  chassis should learn its host is a decision, not a bug to file: the uni-config decision (operator#17, tacplus#262) has
-  no per-pod env var carry configuration, which says a bootstrap field (an advertise address apart from the bind
-  address) rather than this variable. Once every chassis reads one, the per-member Stratum and per-replica eventbus
-  bootstraps and `AdvertisesHostname` can go.
 - **Keep eventbus's volumes when it scales down, as a StatefulSet's are** (2026-11-28, #54): eventbus is rendered as
   one Deployment per replica with a chart-templated PVC, `eventbus<i>-data`, so `eventbus_nodes` going down makes
   Helm delete the claims past the new count with their data, while a StatefulSet's claims are kept and named in the

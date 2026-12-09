@@ -107,7 +107,6 @@ func TestGeneratedServiceWorkloadsUseProjectedKernelToken(t *testing.T) {
 			for _, want := range []string{
 				"serviceAccountName: " + service,
 				"automountServiceAccountToken: false",
-				"- name: KERNEL_K8S_TOKEN_FILE\n          value: /var/run/secrets/schematic/kernel/token",
 				"- name: kernel-token\n          mountPath: /var/run/secrets/schematic/kernel\n          readOnly: true",
 				"- name: kernel-token\n        projected:",
 				"defaultMode: 0444",
@@ -118,6 +117,13 @@ func TestGeneratedServiceWorkloadsUseProjectedKernelToken(t *testing.T) {
 				if !strings.Contains(deployment, want) {
 					t.Fatalf("%s Deployment missing %q\n--- deployment ---\n%s", service, want, deployment)
 				}
+			}
+			// The chassis finds the token through its bootstrap's
+			// k8s_token_file (pkg/bootstrap's
+			// TestEveryServiceBootstrapNamesItsKernelTokenFile), not an
+			// environment variable (tacplus#262, #17).
+			if strings.Contains(deployment, "KERNEL_K8S_TOKEN_FILE") {
+				t.Errorf("%s workload still sets KERNEL_K8S_TOKEN_FILE, which no image reads\n--- deployment ---\n%s", service, deployment)
 			}
 		})
 	}
@@ -795,8 +801,9 @@ func TestProbesQueryGRPCHealthOnPlaintextPort(t *testing.T) {
 // endpoint answers, and it did.
 //
 // fsGroup must be gated on HasPVC and applied by BOTH renderers -- the
-// text/template path and the buffer-built path -- or whichever one a service
-// happens to use decides whether its volume is writable.
+// Deployment and the StatefulSet path -- or whichever one a service happens to
+// use decides whether its volume is writable. (A third, the text/template
+// deploymentTmpl, rendered nothing and is gone, #17.)
 func TestPVCPodsSetFsGroupSoNonRootCanWrite(t *testing.T) {
 	src, err := os.ReadFile("generator.go")
 	if err != nil {
@@ -813,8 +820,11 @@ func TestPVCPodsSetFsGroupSoNonRootCanWrite(t *testing.T) {
 	if !strings.Contains(body, "pvcFsGroupLines(svc)") {
 		t.Error("the buffer-built Deployment must call pvcFsGroupLines")
 	}
-	if !strings.Contains(body, "{{- if $.HasPVC }}\n      securityContext:\n        fsGroup: 65532") {
-		t.Error("the templated Deployment must set fsGroup for PVC-owning pods too")
+	if strings.Count(body, "pvcFsGroupLines(svc)") < 2 {
+		t.Error("the StatefulSet path must call pvcFsGroupLines too")
+	}
+	if strings.Contains(body, "deploymentTmpl") {
+		t.Error("a templated Deployment renderer is back: it must set fsGroup for PVC-owning pods too")
 	}
 	if !strings.Contains(body, "if !svc.HasPVC {\n\t\treturn \"\"\n\t}") {
 		t.Error("fsGroup must be gated on HasPVC — pods with no volume have nothing to chgrp")
