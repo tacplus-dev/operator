@@ -357,8 +357,8 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// fleet can read, so this hands the fleet's one real LLM API key to every
 	// service. The fix is identical to blobstore's — move the field off
 	// llmproxy.Config onto an llmproxy.Secrets message and deliver it with
-	// serviceSpec.SecretEnvVars — the generic per-pod Secret mechanism in
-	// pkg/helm/generator.go, which is built and tested and has no declarer yet.
+	// serviceSpec.SecretFields, which delivers the pipeline Secret as the file
+	// the chassis reads at SECRETS_PATH (pkg/helm/generator.go).
 	// It cannot be made here: llmproxy.proto lives in the application proto repo,
 	// not in platform/proto. Removing the seed WITHOUT that proto change is a
 	// known outage: llmproxy reads this field from ConfigState and nowhere else,

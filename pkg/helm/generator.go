@@ -30,6 +30,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -501,17 +502,9 @@ type namedPort struct {
 	Port int32
 }
 
-// secretEnvVar is one field delivered to a pod as an environment variable read
-// from a Kubernetes Secret, instead of through kernel's combined config seed.
-// See serviceSpec.SecretEnvVars.
-type secretEnvVar struct {
-	// EnvName is the variable the service reads. It is the name tacplus's
-	// generated <Msg>FromEnvVar looks for — PROTO_<PROTO PATH>_<MESSAGE>_<FIELD>
-	// upper-snaked — so it must be taken from the generated helper, not spelled
-	// by hand here.
-	EnvName string `json:"env"`
-	// Key is the entry inside the Secret. One Secret per service holds every one
-	// of its secret fields.
+// secretField maps a pipeline variable to one field of a service's Secrets message.
+type secretField struct {
+	// Key is both the key in the Kubernetes Secret and the protobuf field name.
 	Key string `json:"key"`
 	// GitLabVariable is the GitLab CI/CD variable the deployment pipeline writes
 	// into Key (D25: GitLab variable -> pipeline -> k8s Secret). The operator
@@ -585,9 +578,10 @@ type serviceSpec struct {
 	// external TLS key it serves) and gateway's (the external TLS key). A ConfigMap is not secret storage —
 	// no encryption at rest, and readable by anything holding configmap get.
 	ConfigHasKeyMaterial bool
-	// SecretEnvVars are configuration fields that MUST NOT travel in kernel's
-	// combined seed, delivered to the pod as environment variables sourced from
-	// a per-service Kubernetes Secret this generator renders.
+	// SecretFields are the fields of the service's Secrets message. The pipeline
+	// writes each field under its own key in a per-service Kubernetes Secret.
+	// The pod delivers them as the one file the chassis reads at SECRETS_PATH,
+	// never as environment variables (tacplus-dev/operator#17).
 	//
 	// WHY THIS EXISTS. Everything on a service's Config message reaches the pod
 	// through kernel: the operator fills kernelConfig.Configs.<svc>_config and
@@ -601,13 +595,9 @@ type serviceSpec struct {
 	// decides whether the pod's own bootstrap config is packaged as a Secret
 	// rather than a ConfigMap. The seed copy exists either way.
 	//
-	// A field declared here lives on its own message (oauth.Secrets, not
-	// oauth.Config), so the seed has nowhere to put it, and the value moves
-	// GitLab CI/CD variable -> pipeline-written k8s Secret -> pod env and nowhere
-	// else (D25). The chart references the Secret and never renders it. EnvName is
-	// the name tacplus's generated <Msg>FromEnvVar reads, so it is derived from
-	// the proto package and message, never invented here.
-	SecretEnvVars []secretEnvVar
+	// The pipeline owns the Secret. Its values stay out of the seed, Helm
+	// values and chart (D25).
+	SecretFields []secretField
 	// KernelBootstrap marks kernel, whose bootstrap is a kernel.Config, not
 	// the chassis' grpcconfig.Config every other pod reads: it has no
 	// advertise_host or instance_id, and kernel registers its own address.
@@ -1088,7 +1078,6 @@ func envLines(svc serviceSpec, bootstrapFile string) string {
 		b.WriteString("        - name: WEB_ROOT\n          value: /web/app\n")
 	}
 	b.WriteString(svc.ExtraEnvVars)
-	b.WriteString(secretEnvLines(svc))
 	if b.Len() == 0 {
 		return ""
 	}
@@ -1359,10 +1348,8 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// OAuth (OAuth2/OIDC broker) — always enabled.
 	svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "oauth", Replicas: topo.OauthNodes, Image: g.imageRef(cfg, "oauth"), HasGRPC: true, ListenPort: 8443,
 		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m",
-		// Sign in with Apple's .p8 key: oauth.Secrets.apple_signin_key_p8, which
-		// tacplus's generated SecretsFromEnvVar reads from this variable.
-		SecretEnvVars: []secretEnvVar{{
-			EnvName:        "PROTO_SERVICES_OAUTH_SECRETS_APPLE_SIGNIN_KEY_P8",
+		// oauth reads its Apple signing key from oauth.Secrets at SECRETS_PATH.
+		SecretFields: []secretField{{
 			Key:            "apple_signin_key_p8",
 			GitLabVariable: "APPLE_SIGNIN_KEY_P8",
 		}}}))
@@ -1388,11 +1375,10 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	if opt.GetMailbox() && topo.GetMailboxNodes() > 0 {
 		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "mailbox", Replicas: topo.MailboxNodes, Image: g.imageRef(cfg, "mailbox"), HasGRPC: true, ListenPort: 8443,
 			MemRequest: "64Mi", MemLimit: "256Mi", CpuRequest: "25m",
-			// The crew-mail service account's JSON key:
-			// mailbox.Secrets.gmail_service_account_json, which tacplus's generated
-			// SecretsFromEnvVar reads from this variable.
-			SecretEnvVars: []secretEnvVar{{
-				EnvName:        "PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON",
+			// mailbox.Secrets is delivered at SECRETS_PATH. Mailbox main still
+			// reads only its env, so its Gmail key needs mailbox to read that
+			// file (PROPOSALS.md).
+			SecretFields: []secretField{{
 				Key:            "gmail_service_account_json",
 				GitLabVariable: "CREW_MAIL_SA_KEY_JSON",
 			}}}))
@@ -2093,6 +2079,9 @@ func (g *Generator) addPigeonsRBAC(charts *Charts, cfg *protoOperator.Config, sv
 // no BOOTSTRAP_CONFIG (tacplus#262).
 const bootstrapConfigPath = "/etc/tacplus/bootstrap.yaml"
 
+// secretsPath is SECRETS_PATH in tacplus sys/grpcconfig.proto.
+const secretsPath = "/etc/tacplus/secrets.yaml"
+
 // bootstrapConfigPathMount mounts a pod's bootstrap, file in volume, at
 // bootstrapConfigPath too, where every chassis generated since tacplus#262
 // reads it (#78). The pod's other mount of the file (/data/bootstrap.yaml,
@@ -2105,25 +2094,91 @@ func bootstrapConfigPathMount(volume, file string) string {
 `, volume, bootstrapConfigPath, file)
 }
 
-// secretEnvSecretName is the Secret holding every secret-env field of one
-// service. Named for the service, not the pod: a set of pods delivered a field
-// this way has to agree on it, and a per-ordinal Secret could differ.
-func secretEnvSecretName(svc serviceSpec) string {
+// Each replica reads the same pipeline-written Secret.
+func pipelineSecretName(svc serviceSpec) string {
 	return svc.Name + "-pipeline-secrets"
 }
 
-// secretEnvLines renders the container env entries that read that Secret.
-func secretEnvLines(svc serviceSpec) string {
-	var buf bytes.Buffer
-	for _, e := range svc.SecretEnvVars {
-		buf.WriteString(fmt.Sprintf(`        - name: %s
-          valueFrom:
-            secretKeyRef:
-              name: %s
-              key: %s
-`, e.EnvName, secretEnvSecretName(svc), e.Key))
+// secretsFileScript assembles one YAML Secrets message from the nonempty keys.
+// Explicit block indentation preserves leading spaces. The final echo terminates
+// an unterminated line, and YAML clips trailing line breaks to one newline.
+const secretsFileScript = `set -eu
+in=$1 out=$2 uid=$3
+shift 3
+umask 077
+rm -f "$out"
+: > "$out"
+for k in "$@"; do
+  if [ -s "$in/$k" ]; then
+    printf '%s: |2\n' "$k"
+    sed 's/^/  /' "$in/$k"
+    echo
+  fi
+done >> "$out"
+[ -s "$out" ] || printf '{}\n' > "$out"
+# Only the owner can chmod with all capabilities except CHOWN dropped.
+chmod 0400 "$out"
+chown "$uid:$uid" "$out"`
+
+func secretsFileInit(svc serviceSpec) string {
+	if len(svc.SecretFields) == 0 {
+		return ""
 	}
-	return buf.String()
+	command := []string{"sh", "-c", secretsFileScript, "secrets-file", "/pipeline-secrets", "/secrets-file/secrets.yaml", strconv.Itoa(pvcFsGroupNonRoot)}
+	for _, field := range svc.SecretFields {
+		command = append(command, field.Key)
+	}
+	// A JSON string array is a YAML flow sequence, including the shell newlines.
+	cmd, _ := json.Marshal(command)
+	return fmt.Sprintf(`      - name: secrets-file
+        image: busybox:1.36
+        command: %s
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+            add: [CHOWN]
+`, cmd) + configSelectResources + `        volumeMounts:
+        - name: pipeline-secrets
+          mountPath: /pipeline-secrets
+          readOnly: true
+        - name: secrets-file
+          mountPath: /secrets-file
+`
+}
+
+func secretsFileVolumes(svc serviceSpec) string {
+	if len(svc.SecretFields) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, `      - name: pipeline-secrets
+        secret:
+          secretName: %s
+          defaultMode: 256
+          items:
+`, pipelineSecretName(svc))
+	for _, field := range svc.SecretFields {
+		fmt.Fprintf(&b, "          - key: %q\n            path: %q\n", field.Key, field.Key)
+	}
+	b.WriteString(`      - name: secrets-file
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
+`)
+	return b.String()
+}
+
+func secretsFileMount(svc serviceSpec) string {
+	if len(svc.SecretFields) == 0 {
+		return ""
+	}
+	return `        - name: secrets-file
+          mountPath: ` + secretsPath + `
+          subPath: secrets.yaml
+          readOnly: true
+`
 }
 
 // pipelineSecretsConfigMapName is the ConfigMap the deployment pipeline reads to
@@ -2132,23 +2187,23 @@ const pipelineSecretsConfigMapName = "schematic-pipeline-secrets"
 
 // pipelineSecret is one entry of that manifest: a Secret the pipeline writes,
 // the GitLab variable behind each of its keys, and the workloads to restart
-// when its content changes (env from a secretKeyRef is read once, at container
-// start).
+// when its content changes. The init container builds the file once at pod start.
 type pipelineSecret struct {
-	Name      string         `json:"name"`
-	Workloads []string       `json:"workloads"`
-	Entries   []secretEnvVar `json:"entries"`
+	Name      string        `json:"name"`
+	Workloads []string      `json:"workloads"`
+	Entries   []secretField `json:"entries"`
 }
 
-// pipelineSecretsConfigMap renders the manifest of every SecretEnvVars Secret
-// the chart references, so the pipeline iterates over it instead of hardcoding
-// a list per secret. It is always rendered, empty when no enabled service
+// pipelineSecretsConfigMap tells the pipeline which Secrets to write and which
+// workloads to restart so the new pods rebuild the file. The chart never holds
+// the values (D25), so it cannot calculate a checksum for a rollout.
+// The manifest is always rendered, empty when no enabled service
 // declares one, so a missing ConfigMap means an older operator, not "nothing
 // to write".
 func pipelineSecretsConfigMap(svcs []serviceSpec) ([]byte, error) {
 	secrets := []pipelineSecret{}
 	for _, svc := range svcs {
-		if len(svc.SecretEnvVars) == 0 {
+		if len(svc.SecretFields) == 0 {
 			continue
 		}
 		workloads := []string{}
@@ -2159,7 +2214,7 @@ func pipelineSecretsConfigMap(svcs []serviceSpec) ([]byte, error) {
 				workloads = append(workloads, fmt.Sprintf("deployment/%s%d", svc.Name, i))
 			}
 		}
-		secrets = append(secrets, pipelineSecret{Name: secretEnvSecretName(svc), Workloads: workloads, Entries: svc.SecretEnvVars})
+		secrets = append(secrets, pipelineSecret{Name: pipelineSecretName(svc), Workloads: workloads, Entries: svc.SecretFields})
 	}
 	manifest, err := json.MarshalIndent(secrets, "", "  ")
 	if err != nil {
@@ -2601,6 +2656,7 @@ spec:
           mountPath: /configs/config-%d
 `, i, i))
 		}
+		ssBuf.WriteString(secretsFileInit(svc))
 		ssBuf.WriteString(schedulingLines(svc))
 		ssBuf.WriteString(spreadAcrossNodesLines(svc))
 		ssBuf.WriteString(zoneSpreadLines(svc))
@@ -2628,6 +2684,7 @@ spec:
         - name: bootstrap
           mountPath: /bootstrap
 ` + bootstrapConfigPathMount("bootstrap", "bootstrap.yaml"))
+		ssBuf.WriteString(secretsFileMount(svc))
 		ssBuf.WriteString(projectedServiceAccountTokenMount(svc))
 		if svc.HasPVC {
 			ssBuf.WriteString(fmt.Sprintf(`        - name: data
@@ -2663,6 +2720,7 @@ spec:
           optional: true
 `, kernelConfigOverrideConfigMap))
 		}
+		ssBuf.WriteString(secretsFileVolumes(svc))
 		ssBuf.WriteString(projectedServiceAccountTokenVolume(svc))
 		for i := range int(svc.Replicas) {
 			name := fmt.Sprintf("%s-%d", svc.Name, i)
@@ -2683,6 +2741,10 @@ spec:
 		charts.Files[fmt.Sprintf("templates/%s/statefulset.yaml", svc.Name)] = ssBuf.Bytes()
 	} else {
 		// Generate individual Deployments — one per replica, named <service><index>.
+		initContainers := secretsFileInit(svc)
+		if initContainers != "" {
+			initContainers = "      initContainers:\n" + initContainers
+		}
 		var deployBuf bytes.Buffer
 		for i := range int(svc.Replicas) {
 			name := fmt.Sprintf("%s%d", svc.Name, i)
@@ -2725,11 +2787,11 @@ spec:
 			deployBuf.WriteString(fmt.Sprintf(`    spec:
 %s%s%s
       hostname: %s
-%s%s      containers:
+%s%s%s      containers:
       - name: %s
         image: {{ %s }}
         imagePullPolicy: {{ .Values.global.imagePullPolicy }}
-`, serviceLinksOffLine, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, schedulingLines(svc)+spreadAcrossNodesLines(svc), pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
+`, serviceLinksOffLine, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, schedulingLines(svc)+spreadAcrossNodesLines(svc), initContainers, pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
 			deployBuf.WriteString(envLines(svc, "/data/bootstrap.yaml"))
 			deployBuf.WriteString(fmt.Sprintf(`        ports:
         - containerPort: %d
@@ -2756,6 +2818,7 @@ spec:
           mountPath: /app/data
 `)
 			}
+			deployBuf.WriteString(secretsFileMount(svc))
 			deployBuf.WriteString(projectedServiceAccountTokenMount(svc))
 			if svc.WebAppHostPath != "" {
 				deployBuf.WriteString(`        - name: webapp
@@ -2785,6 +2848,7 @@ spec:
           claimName: %s-data
 `, name))
 			}
+			deployBuf.WriteString(secretsFileVolumes(svc))
 			deployBuf.WriteString(projectedServiceAccountTokenVolume(svc))
 			if svc.WebAppHostPath != "" {
 				deployBuf.WriteString(fmt.Sprintf(`      - name: webapp

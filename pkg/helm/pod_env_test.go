@@ -1,7 +1,6 @@
 package helm
 
 import (
-	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -26,8 +25,6 @@ var podEnvSources = map[string]string{
 	"JDK_JAVA_OPTIONS":          "not yet: the JVM's heap; #17 step 9 makes it a typed memory budget in the uni-config",
 	"GOMEMLIMIT":                "not yet: the Go runtime's soft limit; #17 step 9 makes it a typed memory budget in the uni-config",
 	"BLOBSTORE_PEERS":           "not yet: no blobstore release reads it (Config.peers since blobstore#10, which the operator does not render yet); goes when the operator renders Config.peers",
-	"PROTO_SERVICES_OAUTH_SECRETS_APPLE_SIGNIN_KEY_P8":          "not yet: a secretKeyRef to oauth-pipeline-secrets; #17 step 2 mounts the Secret at SECRETS_PATH",
-	"PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON": "not yet: a secretKeyRef to mailbox-pipeline-secrets; #17 step 2 mounts the Secret at SECRETS_PATH",
 }
 
 // seaTrialsConfig is fleet-seatrials' deploy/bootstrap/operator.yaml in shape:
@@ -50,23 +47,24 @@ func seaTrialsConfig() *protoOperator.Config {
 	}
 }
 
-// Every pod the chart renders, in the sea-trials shape and with every service
-// and every env-bearing option on: service links are off, nothing arrives
-// through envFrom or the downward API, and every variable is on podEnvSources.
-// The only valueFrom is a service's own pipeline Secret (step 2 of #17 ends
-// that too).
-func TestEveryPodEnvVarTracesToTheUniConfig(t *testing.T) {
+func everythingConfig() *protoOperator.Config {
 	everything := deploymentConfig("prod")
 	everything.Dev = true
 	everything.WebRoot = "/src/web"
 	everything.OptionalServices = &protoOperator.OptionalServices{Oauth: true, Blobstore: true, Echo: true, Messaging: true, Mailbox: true}
 	everything.Topology.EchoNodes, everything.Topology.MessagingNodes, everything.Topology.MailboxNodes = 1, 1, 1
+	return everything
+}
+
+// Every pod in both fleets has service links off, takes no env from another
+// source, and declares only variables on podEnvSources.
+func TestEveryPodEnvVarTracesToTheUniConfig(t *testing.T) {
 	for name, c := range map[string]struct {
 		cfg         *protoOperator.Config
 		tenantOwned map[string]bool
 	}{
 		"sea trials": {seaTrialsConfig(), map[string]bool{"tenantecho": true}},
-		"everything": {everything, map[string]bool{"docmanager": true}},
+		"everything": {everythingConfig(), map[string]bool{"docmanager": true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			charts, err := New("test", "1.2", nil, c.tenantOwned, nil).Generate(c.cfg, 0, false)
@@ -95,12 +93,8 @@ func TestEveryPodEnvVarTracesToTheUniConfig(t *testing.T) {
 						if _, ok := podEnvSources[e.Name]; !ok {
 							t.Errorf("%s/%s: env %s traces to no uni-config field and is on no \"not yet\" list (podEnvSources)", where, ctr.Name, e.Name)
 						}
-						if e.ValueFrom == nil {
-							continue
-						}
-						ref := e.ValueFrom.SecretKeyRef
-						if ref == nil || !strings.HasPrefix(e.Name, "PROTO_") || !strings.HasSuffix(ref.Name, "-pipeline-secrets") {
-							t.Errorf("%s/%s: env %s is created directly (%+v), not rendered from the uni-config", where, ctr.Name, e.Name, e.ValueFrom)
+						if e.ValueFrom != nil {
+							t.Errorf("%s/%s: env %s uses valueFrom (%+v); no env reads a Secret: secrets arrive as the file at SECRETS_PATH", where, ctr.Name, e.Name, e.ValueFrom)
 						}
 					}
 				}
