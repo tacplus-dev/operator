@@ -29,7 +29,6 @@ import (
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
 	"github.com/tacplus-dev/operator/pkg/helm"
-	protoServicesConfig "github.com/tacplus-dev/operator/tacplus/types/generated/services_config"
 	protoOauth "github.com/tacplus-dev/operator/tacplus/types/services/oauth"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
@@ -108,22 +107,20 @@ func parseUniConfig(data []byte, applied bool) (*protoOperatorV1.UniConfig, erro
 	return uc, nil
 }
 
-// RecordUniConfig returns uc's record: the document without its secrets'
-// values, which secret_versions still names. It is what a pipeline keeps as a
-// candidate and as known good, non-secret and reproducible.
+// RecordUniConfig keeps secret versions and drops their values. It fails closed
+// on service YAML without a generated redactor unless the typed config has no
+// set string or bytes. An omitted service is recorded by its text's sha256 and
+// prevents the record from being applied.
 func RecordUniConfig(uc *protoOperatorV1.UniConfig) (*protoOperatorV1.UniConfig, error) {
 	if err := checkPublicConfig(uc); err != nil {
 		return nil, err
 	}
-	r := proto.Clone(uc).(*protoOperatorV1.UniConfig)
-	r.Secrets = nil
-	return r, nil
+	return publicUniConfig(uc)
 }
 
-// UniConfigDigest identifies a uni-config by its record: the sha256 of the
-// record's deterministic binary encoding, as "sha256:<hex>". The same record
-// always has the same digest, and a document applied with the values of its
-// secret versions has the digest of its record.
+// UniConfigDigest returns the sha256 of the record's deterministic binary
+// encoding. A record and its applied document share a digest, including the
+// sha256 of each service's raw text where the record failed closed.
 func UniConfigDigest(uc *protoOperatorV1.UniConfig) (string, error) {
 	record, err := RecordUniConfig(uc)
 	if err != nil {
@@ -137,14 +134,16 @@ func UniConfigDigest(uc *protoOperatorV1.UniConfig) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// RedactedUniConfig is the only form of a uni-config a person or a model is
-// shown: the generated RedactUniConfig (tacplus-dev/tacplus#274), every secret
-// value REDACTED and its version still named.
+// RedactedUniConfig shows the record with each set secret marked REDACTED.
+// Services the record omits to fail closed appear only by name and text sha256.
+// A document with an omitted service cannot be applied.
 func RedactedUniConfig(uc *protoOperatorV1.UniConfig) ([]byte, error) {
-	if err := checkPublicConfig(uc); err != nil {
+	public, err := RecordUniConfig(uc)
+	if err != nil {
 		return nil, err
 	}
-	return protoOperatorV1.UniConfigToYAML(protoOperatorV1.RedactUniConfig(uc))
+	public.Secrets = uc.GetSecrets()
+	return protoOperatorV1.UniConfigToYAML(protoOperatorV1.RedactUniConfig(public))
 }
 
 // decodeUniConfig parses data strictly: the generated parser drops what it does
@@ -416,7 +415,7 @@ func UniConfigOperator(uc *protoOperatorV1.UniConfig) (*protoOperator.Config, er
 	}
 	op, err := protoOperator.ConfigFromBytes([]byte(text))
 	if err != nil {
-		return nil, fmt.Errorf("uni-config: operator: %w", err)
+		return nil, fmt.Errorf("uni-config: operator: a value does not have its field's type in operator's Config")
 	}
 	return op, nil
 }
@@ -430,24 +429,20 @@ func checkPublicConfig(uc *protoOperatorV1.UniConfig) error {
 	// The fleet's operator.yaml sets tenants/tenant_ids. Commit ee60476 uses
 	// them when kernel refuses access to its records. Keep accepting them
 	// pending Jody's Q2 on tacplus-dev/operator#17 (until kernel#69).
-	// The committed part carries no secret: each of these is a secret
-	// version's, under secrets.crypto.
-	if op.GetPki() != nil {
-		return fmt.Errorf("uni-config: operator.pki is secret material: it belongs in secrets.crypto")
-	}
-	if op.GetLlmCredential() != "" {
-		return fmt.Errorf("uni-config: operator.llm_credential is secret material: it belongs in secrets.crypto")
-	}
-	if op.GetGitlabRegistryToken() != "" {
-		return fmt.Errorf("uni-config: operator.gitlab_registry_token is secret material: it belongs in secrets.crypto")
-	}
-	for i, provider := range op.GetClusterOauth().GetProviders() {
-		if provider.GetClientSecret() != "" {
-			return fmt.Errorf("uni-config: operator.cluster_oauth.providers[%d].client_secret is secret material", i)
-		}
+	if err := checkOperatorSecrets(op, "operator"); err != nil {
+		return err
 	}
 	for _, name := range sortedKeys(uc.GetServices()) {
 		if err := inspectPublicYAML(uc.Services[name], "services."+name); err != nil {
+			return err
+		}
+	}
+	if text, ok := uc.GetServices()["operator"]; ok && !isOmittedServiceConfig("operator", text) {
+		holder, err := parseServiceConfig(serviceConfigField("operator"), text)
+		if err != nil {
+			return err
+		}
+		if err := checkOperatorSecrets(holder.GetOperatorConfig(), "services.operator"); err != nil {
 			return err
 		}
 	}
@@ -464,6 +459,31 @@ func checkPublicConfig(uc *protoOperatorV1.UniConfig) error {
 	return nil
 }
 
+// checkOperatorSecrets refuses secret material in either public operator config.
+func checkOperatorSecrets(op *protoOperator.Config, at string) error {
+	if op.GetPki() != nil {
+		return fmt.Errorf("uni-config: %s.pki is secret material: it belongs in secrets.crypto", at)
+	}
+	if op.GetLlmCredential() != "" {
+		return fmt.Errorf("uni-config: %s.llm_credential is secret material: it belongs in secrets.crypto", at)
+	}
+	if op.GetGitlabRegistryToken() != "" {
+		return fmt.Errorf("uni-config: %s.gitlab_registry_token is secret material: it belongs in secrets.crypto", at)
+	}
+	for i, provider := range op.GetClusterOauth().GetProviders() {
+		if provider.GetClientSecret() != "" {
+			return fmt.Errorf("uni-config: %s.cluster_oauth.providers[%d].client_secret is secret material", at, i)
+		}
+	}
+	if op.GetTls() != nil && !proto.Equal(op.Tls, protoOperator.RedactTLSConfig(op.Tls)) {
+		return fmt.Errorf("uni-config: %s.tls is secret material: it belongs in secrets.crypto", at)
+	}
+	if !proto.Equal(op, protoOperator.RedactConfig(op)) {
+		return fmt.Errorf("uni-config: %s holds secret material (a value the generated operator.RedactConfig redacts): it belongs in secrets.crypto", at)
+	}
+	return nil
+}
+
 // checkUniConfig refuses a uni-config with a required part missing, secret
 // material outside secrets, a secret a configured feature needs without its
 // version (or, applied, its value), a secret version that is not immutable, or
@@ -474,24 +494,41 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 		return err
 	}
 
-	holder := (&protoServicesConfig.Services{}).ProtoReflect().Descriptor()
 	for _, name := range sortedKeys(uc.GetServices()) {
 		if !serviceNameRe.MatchString(name) {
 			return fmt.Errorf("uni-config: services key %q is not a service name", name)
 		}
 		p := "services." + name
+		raw := uc.Services[name]
+		if applied && strings.HasPrefix(raw, uniConfigOmittedPrefix) {
+			return fmt.Errorf("uni-config: %s was omitted from a record or view (fail closed) and cannot be applied", p)
+		}
+		if isOmittedServiceConfig(name, raw) {
+			continue
+		}
 		var tree map[string]any
-		if err := yaml.Unmarshal([]byte(uc.Services[name]), &tree); err != nil {
+		if err := yaml.Unmarshal([]byte(raw), &tree); err != nil {
 			return fmt.Errorf("uni-config: %s: invalid YAML mapping", p)
 		}
+		fd := serviceConfigField(name)
 		var unknown []string
 		if name == "kernel" {
 			unknown = unknownKernelFields(reflect.TypeFor[KernelSourceConfig](), tree, p)
-		} else if fd := holder.Fields().ByName(protoreflect.Name(name + "_config")); fd != nil {
+		} else if fd != nil {
 			unknown = unknownFields(fd.Message(), tree, p)
 		}
 		if len(unknown) > 0 {
 			return fmt.Errorf("uni-config: unknown field(s): %s", strings.Join(unknown, ", "))
+		}
+		if name == "kernel" {
+			var kernel KernelSourceConfig
+			if err := yaml.Unmarshal([]byte(raw), &kernel); err != nil {
+				return fmt.Errorf("uni-config: %s: a value does not have its field's type", p)
+			}
+		} else if fd != nil {
+			if _, err := parseServiceConfig(fd, raw); err != nil {
+				return err
+			}
 		}
 	}
 	for _, p := range sortedKeys(uc.GetOpaPolicies()) {
@@ -516,9 +553,9 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	required := []struct{ field, why string }{{"crypto", "the deployment's PKI"}}
 	if text, ok := uc.GetServices()["oauth"]; ok {
 		if oc, err := protoOauth.ConfigFromBytes([]byte(text)); err == nil {
-			for _, p := range oc.GetProviders() {
+			for i, p := range oc.GetProviders() {
 				if p.GetApple() != nil {
-					required = append(required, struct{ field, why string }{"oauth_apple_signin_key_p8", fmt.Sprintf("oauth provider %q is a Sign in with Apple provider", p.GetName())})
+					required = append(required, struct{ field, why string }{"oauth_apple_signin_key_p8", fmt.Sprintf("services.oauth.providers[%d] is a Sign in with Apple provider", i)})
 					break
 				}
 			}
@@ -562,7 +599,7 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	}
 	crypto, err := protoOperator.ConfigFromBytes([]byte(uc.GetSecrets().GetCrypto()))
 	if err != nil {
-		return fmt.Errorf("uni-config: secrets.crypto is not a crypto.yaml: %w", err)
+		return fmt.Errorf("uni-config: secrets.crypto is not a crypto.yaml")
 	}
 	if len(crypto.GetPki().GetRootCa().GetChain()) == 0 {
 		return fmt.Errorf("uni-config: secrets.crypto: pki.root_ca is required")
@@ -770,7 +807,7 @@ func ExpandUniConfig(uc *protoOperatorV1.UniConfig, dir string) error {
 		// which SaveSettings keeps out of operator.yaml.
 		crypto, err := protoOperator.ConfigFromBytes([]byte(s.GetCrypto()))
 		if err != nil {
-			return fmt.Errorf("uni-config: secrets.crypto is not a crypto.yaml: %w", err)
+			return fmt.Errorf("uni-config: secrets.crypto is not a crypto.yaml")
 		}
 		crypto.LlmCredentialServices = dedupe(append(crypto.LlmCredentialServices, op.GetLlmCredentialServices()...))
 		if err := writeConfigYAML(filepath.Join(dir, OperatorCryptoFile), crypto); err != nil {

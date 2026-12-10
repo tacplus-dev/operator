@@ -199,14 +199,19 @@ func readUniConfigArg(cmd *cobra.Command, src string) (*protoOperatorV1.UniConfi
 	return ParseUniConfig(data)
 }
 
+// Each public command uses the same record and omission notices.
+const uniConfigOmissionHelp = `
+
+Records and views fail closed when a service has no generated redactor, unless
+its typed config has no set string or bytes. Each omission notice includes the
+sha256 of the original YAML text, so the digest still covers that service.
+A record with an omitted service cannot be applied.`
+
 var uniConfigRecordCmd = &cobra.Command{
 	Use:   "record <uni-config|->",
 	Short: "Print a uni-config's record: the document without its secrets' values",
-	Long: `Print the record of a uni-config: the document with every secret value
-dropped and every secret version kept. It is non-secret and reproducible: what
-a pipeline keeps as a candidate and, once the deployment's checks pass, as known
-good, identified by its digest (uni-config digest). Promotion and rollback apply
-a known-good record with the values of the versions it names, as it is.`,
+	Long: `Print the deployment record with secret values dropped and secret versions
+kept. A pipeline can keep this record and its digest to identify a deployment.` + uniConfigOmissionHelp,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		uc, err := readUniConfigArg(cmd, args[0])
@@ -229,10 +234,8 @@ a known-good record with the values of the versions it names, as it is.`,
 var uniConfigDigestCmd = &cobra.Command{
 	Use:   "digest <uni-config|->",
 	Short: "Print the digest that identifies a uni-config: its record's",
-	Long: `Print sha256:<hex> of the uni-config's record (uni-config record), its
-deterministic binary encoding: the same for the record and for the document
-applied with its secrets' values, so a known-good record and what runs from it
-are the same digest.`,
+	Long: `Print sha256:<hex> of the record's deterministic binary encoding. The applied
+document and the record made from it have the same digest.` + uniConfigOmissionHelp,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		uc, err := readUniConfigArg(cmd, args[0])
@@ -251,10 +254,9 @@ are the same digest.`,
 var uniConfigShowCmd = &cobra.Command{
 	Use:   "show --redacted <uni-config|->",
 	Short: "Show a uni-config's redacted view, the only form a person or a model is shown",
-	Long: `Show the uni-config through the generated RedactUniConfig: every secret
-value is REDACTED (an unset one stays empty), every secret version is named.
-It is deterministic, so two records' views diff. --redacted is required: there
-is no other view.`,
+	Long: `Show the public form with every set secret marked REDACTED and every secret
+version named. The view is deterministic so two deployments can be compared.
+Pass --redacted to print it.` + uniConfigOmissionHelp,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !showRedacted {
