@@ -40,6 +40,22 @@ the looper then marks it `promoted` or `declined` here with the date.
   `/etc/tacplus/secrets.yaml`. Mailbox main (`src/service.rs:704`) reads only
   `PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON`. Until mailbox reads the file, a deployment that sets
   mailbox `Config.gmail` fails at startup with an error naming that variable. The fleet does not run mailbox.
+- **Pin the generator's init image by digest, so a uni-config can validate** (2026-12-10, #17 step 3). `validate`
+  refuses every image a document would deploy that is not pinned by digest, init containers included. The
+  generator's `config-select` and `secrets-file` init containers run `busybox:1.36` by tag
+  (`pkg/helm/generator.go`), so today no uni-config validates. The hub's branch pinned it (`helm.InitImage`, busybox
+  1.38.0 by digest). That changes the render, so it belongs with step 4. It must land before the fleet's diff stage
+  runs `validate` (tacplus-dev/fleet-seatrials#28).
+- **`operator.tenants` and `operator.tenant_ids` in the uni-config** (2026-12-10, #17 step 3). The hub's branch refused
+  both as tenant existence (71ef767). The fleet's operator.yaml sets them, and the operator falls back to them when
+  kernel refuses it its records (ee60476), so `validate` accepts them until Jody answers Q2 on #17 (tenant existence
+  from the registry, kernel#69). Top-level `tenants`/`tenant_configs`/`tenant_secrets` keys and a `tenants/`
+  directory in `assemble` are still refused.
+- **What the fleet's pipeline needs before `validate` passes** (2026-12-10, #17 step 3, for
+  tacplus-dev/fleet-seatrials#28). Tried on the fleet's deploy/bootstrap: `assemble` refuses `tenants/alpha` (Q3 on #17:
+  where the test tenants' sign-in slices go). Without it, `validate` asks for `secret-versions.yaml` (`crypto`, and
+  `oauth_apple_signin_key_p8` for the Apple provider), then for every image by digest (`images.yaml` from
+  `scripts/resolve-digests.sh`) and the init image above. `services/oauth.yaml` holds no `client_secret`.
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes
