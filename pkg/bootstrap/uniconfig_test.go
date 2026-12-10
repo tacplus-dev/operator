@@ -520,14 +520,11 @@ func TestValidateUniConfigNamesAnUnknownServiceKey(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "gateway") || !strings.Contains(err.Error(), "enable_htp3") {
 		t.Fatalf("ValidateUniConfig error = %v, want it to name gateway and enable_htp3", err)
 	}
-	// The assembled fixture pins every image it configures, so the one thing
-	// validate refuses in it is the generator's own init image (config-select,
-	// secrets-file), still busybox:1.36 by tag. Pinning it changes the render,
-	// which this step must not (#17 step 3): until it is pinned, no uni-config
-	// validates, and this test fails as soon as anything else is refused.
-	const initImageOnly = "uni-config: images must be pinned by digest: busybox:1.36"
-	if err := ValidateUniConfig(editUniConfig(t, func(map[string]any) {})); err == nil || err.Error() != initImageOnly {
-		t.Fatalf("ValidateUniConfig of the assembled fixture = %v, want exactly %q", err, initImageOnly)
+	// The assembled fixture pins every image it configures, and the
+	// generator's own init image (config-select, secrets-file) is pinned by
+	// digest (helm.InitImage, #17 step 4), so the fixture validates.
+	if err := ValidateUniConfig(editUniConfig(t, func(map[string]any) {})); err != nil {
+		t.Fatalf("ValidateUniConfig of the assembled fixture = %v, want it valid", err)
 	}
 }
 

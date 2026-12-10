@@ -364,6 +364,12 @@ const (
 // ingress and a policy that forgets it takes the pod NotReady.
 const grpcHealthProbePort = 8444
 
+// InitImage runs the pods' config-select and secrets-file init containers:
+// busybox 1.36.1's multi-arch index, pinned by digest (#17, Jody 2026-12-10:
+// the image busybox:1.36 resolved to when it was pinned), so a uni-config's
+// render names exactly what runs and a moved tag changes nothing.
+const InitImage = "busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+
 // redoServiceName is the redo service, rendered with Stratum.
 const redoServiceName = "redo"
 
@@ -2131,7 +2137,7 @@ func secretsFileInit(svc serviceSpec) string {
 	// A JSON string array is a YAML flow sequence, including the shell newlines.
 	cmd, _ := json.Marshal(command)
 	return fmt.Sprintf(`      - name: secrets-file
-        image: busybox:1.36
+        image: %s
         command: %s
         securityContext:
           allowPrivilegeEscalation: false
@@ -2139,7 +2145,7 @@ func secretsFileInit(svc serviceSpec) string {
           capabilities:
             drop: [ALL]
             add: [CHOWN]
-`, cmd) + configSelectResources + `        volumeMounts:
+`, InitImage, cmd) + configSelectResources + `        volumeMounts:
         - name: pipeline-secrets
           mountPath: /pipeline-secrets
           readOnly: true
@@ -2644,7 +2650,7 @@ spec:
 		ssBuf.WriteString(pvcFsGroupLines(svc))
 		ssBuf.WriteString(`      initContainers:
       - name: config-select
-        image: busybox:1.36
+        image: ` + InitImage + `
         command: ["sh", "-c", "ORDINAL=${HOSTNAME##*-}; cp /configs/config-${ORDINAL}/config.yaml /bootstrap/bootstrap.yaml"]
 ` + configSelectResources + `        volumeMounts:
         - name: bootstrap

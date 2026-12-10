@@ -18,7 +18,7 @@ Use `-` for `FILE` to read stdin. Assembly reads `secret-versions.yaml` alongsid
 
 Validation reports unknown fields by path and marks retired fields. It requires crypto with a root CA, an Apple key for a configured Apple provider, and a Gmail service account when mailbox has a non-null top-level `gmail`. Generated validation rejects placeholders and secret values below 128 bits of estimated entropy. The public operator and service YAML may contain no non-empty `client_secret` at any depth. Operator PKI, LLM credentials and the registry token belong in `secrets.crypto`.
 
-Every deployed container image, including init containers and local images, needs a digest. The current chart hard-codes `busybox:1.36` for init containers. Applied-document validation reports that image even when all configurable service images have pins.
+Every deployed container image, including init containers and local images, needs a digest. The chart's own init containers (config-select, secrets-file) run `helm.InitImage`, busybox 1.36.1 pinned by digest (#17 step 4), so a document whose service images are all pinned validates.
 
 Top-level `tenants`, `tenant_configs` and `tenant_secrets` are refused, as is a `tenants/` directory during assembly. The fleet still uses `operator.tenants` and `operator.tenant_ids` when kernel refuses access to its records. Both remain accepted pending Jody’s answer to Q2 on tacplus-dev/operator#17 and the move tracked by tacplus-dev/kernel#69.
 

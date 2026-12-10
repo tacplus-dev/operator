@@ -214,7 +214,7 @@ func checkSecretsPod(t *testing.T, spec corev1.PodSpec, secret manifestSecret) {
 			continue
 		}
 		initCount++
-		if c.Image != "busybox:1.36" || !slices.Equal(c.Command, wantCommand) || len(c.Args) != 0 {
+		if c.Image != InitImage || !slices.Equal(c.Command, wantCommand) || len(c.Args) != 0 {
 			t.Errorf("unexpected init image or invocation: %s %q %q", c.Image, c.Command, c.Args)
 		}
 		sc := c.SecurityContext
