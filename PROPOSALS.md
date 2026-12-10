@@ -4,6 +4,16 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **Keep every write off the uni-config Secret where RBAC cannot** (2026-12-10, audit finding "broad operator Secret
+  mutation RBAC overlapping uni-config", #17): helm's release storage (driver `secret`, in the fleet's namespace)
+  creates, updates and deletes `sh.helm.release.v1.<release>.v<N>`, names that grow with each revision, and Kubernetes
+  cannot scope `create` by name; so wherever the uni-config Secret sits in the fleet's namespace (every deployment:
+  `tac-<deployment>`), the operator's Role necessarily lets it write `uni-config` too. Two shapes: a
+  ValidatingAdmissionPolicy (admissionregistration.k8s.io/v1, cluster-scoped, so tacplus-dev/cluster's) matching
+  `secrets` CREATE/UPDATE/DELETE with `resourceNames: [uni-config]` and denying the operator's ServiceAccount; or the
+  uni-config Secret in a namespace the operator only reads. The fleet's hand-written `deploy/operator-role.yaml`
+  can also drop `watch` on secrets (and take them out of its workload rule) once it pins an operator with uncached
+  Secret reads. Awaiting Jody.
 - **A fleet's kernel authorizes the operator's read of its tenant records** (2026-12-08, fleet-seatrials pipeline
   3169316783): tacplus authorizes a state root's readers as its owner plus the packages that declare a `state_import`
   of it in the proto set the owner was built from (`stateImportersByRoot`). fleet-seatrials builds its kernel against

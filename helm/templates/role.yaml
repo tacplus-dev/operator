@@ -3,7 +3,8 @@
 # Namespaced grants: everything the operator does against the namespaces it
 # manages. One Role + RoleBinding per namespace in
 # {operator.namespace} ∪ {operator.managedNamespaces}.
-{{- $namespaces := concat (list .Values.operator.namespace) (.Values.operator.managedNamespaces | default list) | uniq }}
+{{- $fleetNamespaces := .Values.operator.managedNamespaces | default (list .Values.operator.namespace) }}
+{{- $namespaces := concat (list .Values.operator.namespace) $fleetNamespaces | uniq }}
 {{- range $ns := $namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -21,6 +22,21 @@ rules:
     resources: ["secrets"]
     resourceNames: ["uni-config"]
     verbs: ["get"]
+  # The upgrade checker reads the registry credentials in its own namespace.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["gitlab-registry"]
+    verbs: ["get"]
+  {{- end }}
+  {{- if has $ns $fleetNamespaces }}
+  # Helm storage creates, gets, lists, updates and deletes release Secrets.
+  # sh.helm.release.v1.<release>.v<N> has unbounded revisions, so no fixed
+  # resourceNames cover them. Kubernetes cannot restrict create by name.
+  # Helm creates, patches and deletes <name>-config and gitlab-registry
+  # Secrets from the chart. The pruner gets and deletes stale <name>-config.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
   {{- end }}
   # Workload objects in the generated service chart.
   - apiGroups: [""]
@@ -28,7 +44,6 @@ rules:
       - services
       - serviceaccounts
       - configmaps
-      - secrets
       - persistentvolumeclaims
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["apps"]

@@ -317,6 +317,10 @@ func TestOperatorRoleReadsOnlyTheUniConfigSecretByName(t *testing.T) {
 		APIGroups: []string{""}, Resources: []string{"secrets"},
 		ResourceNames: []string{"uni-config"}, Verbs: []string{"get"},
 	}
+	registry := rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"secrets"},
+		ResourceNames: []string{"gitlab-registry"}, Verbs: []string{"get"},
+	}
 	for _, ns := range []string{"schematic", "other"} {
 		rules, ok := roles[ns]
 		if !ok {
@@ -328,12 +332,84 @@ func TestOperatorRoleReadsOnlyTheUniConfigSecretByName(t *testing.T) {
 				named = append(named, rule)
 			}
 		}
-		if ns == "schematic" && !reflect.DeepEqual(named, []rbacv1.PolicyRule{want}) {
-			t.Errorf("%s Role rules with resourceNames = %+v, want [%+v]", ns, named, want)
+		if ns == "schematic" && !reflect.DeepEqual(named, []rbacv1.PolicyRule{want, registry}) {
+			t.Errorf("%s Role rules with resourceNames = %+v, want [%+v %+v]", ns, named, want, registry)
 		}
 		if ns == "other" && len(named) != 0 {
 			t.Errorf("%s Role has rules with resourceNames: %+v", ns, named)
 		}
+	}
+}
+
+// Collect Secret rules across all Roles in each namespace, checking cluster
+// grants and wildcards before filtering down to those namespaced rules.
+func operatorSecretRulesByNamespace(t *testing.T, manifest string) map[string][]rbacv1.PolicyRule {
+	t.Helper()
+	byNamespace := map[string][]rbacv1.PolicyRule{}
+	for _, doc := range releaseutil.SplitManifests(manifest) {
+		var role rbacv1.Role // ClusterRole has the same metadata and rules.
+		if err := k8syaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind != "Role" && role.Kind != "ClusterRole" {
+			continue
+		}
+		for _, rule := range role.Rules {
+			for _, fields := range [][]string{rule.Verbs, rule.Resources, rule.APIGroups, rule.ResourceNames} {
+				for _, field := range fields {
+					if strings.Contains(field, "*") {
+						t.Errorf("%s %s/%s has wildcard in rule %+v", role.Kind, role.Namespace, role.Name, rule)
+					}
+				}
+			}
+			if !slices.Contains(rule.Resources, "secrets") {
+				continue
+			}
+			if slices.Contains(rule.Verbs, "watch") {
+				t.Errorf("%s %s/%s grants watch on Secrets", role.Kind, role.Namespace, role.Name)
+			}
+			if role.Kind == "ClusterRole" {
+				t.Errorf("ClusterRole %s grants access to Secrets: %+v", role.Name, rule)
+				continue
+			}
+			byNamespace[role.Namespace] = append(byNamespace[role.Namespace], rule)
+		}
+	}
+	return byNamespace
+}
+
+func TestOperatorChartSecretRules(t *testing.T) {
+	uniConfig := rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"secrets"},
+		ResourceNames: []string{"uni-config"}, Verbs: []string{"get"},
+	}
+	registry := rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"secrets"},
+		ResourceNames: []string{"gitlab-registry"}, Verbs: []string{"get"},
+	}
+	fleet := rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"secrets"},
+		Verbs: []string{"get", "list", "create", "update", "patch", "delete"},
+	}
+	for _, tc := range []struct {
+		name    string
+		managed []interface{}
+		want    map[string][]rbacv1.PolicyRule
+	}{
+		{"default", nil, map[string][]rbacv1.PolicyRule{"schematic": {uniConfig, registry, fleet}}},
+		{"separate", []interface{}{"other"}, map[string][]rbacv1.PolicyRule{"schematic": {uniConfig, registry}, "other": {fleet}}},
+		{"overlapping", []interface{}{"schematic", "other"}, map[string][]rbacv1.PolicyRule{"schematic": {uniConfig, registry, fleet}, "other": {fleet}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vals := map[string]interface{}{}
+			if tc.managed != nil {
+				vals["operator"] = map[string]interface{}{"namespace": "schematic", "managedNamespaces": tc.managed}
+			}
+			got := operatorSecretRulesByNamespace(t, renderOperatorManifest(t, vals))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Secret rules = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

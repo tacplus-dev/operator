@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -109,23 +108,7 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operat
 		return fmt.Errorf("registering deploymentproxy types: %w", err)
 	}
 
-	// Confine the cache to the namespaces the operator actually manages. Without
-	// this the informers LIST/WATCH secrets, deployments, statefulsets, services
-	// and configmaps cluster-wide, which the namespaced Role in the chart does not
-	// grant. Cluster-scoped types (nodes) still use the cluster-wide informer; a
-	// deployment's operator reads none.
-	mgr, err := manager.New(restCfg, manager.Options{
-		Scheme:                  scheme,
-		LeaderElection:          true,
-		LeaderElectionID:        "schematic-operator-leader",
-		LeaderElectionNamespace: targetNS,
-		Cache: cache.Options{
-			DefaultNamespaces: map[string]cache.Config{
-				operatorNS: {},
-				targetNS:   {},
-			},
-		},
-	})
+	mgr, err := manager.New(restCfg, managerOptions(scheme, operatorNS, targetNS))
 	if err != nil {
 		return fmt.Errorf("creating manager: %w", err)
 	}
