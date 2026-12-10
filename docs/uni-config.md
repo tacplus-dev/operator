@@ -1,0 +1,27 @@
+<!-- Copyright (c) 2026 Jody Scott
+     SPDX-License-Identifier: Apache-2.0 -->
+
+# Deployment uni-config
+
+`operatorv1.UniConfig` holds the operator YAML (including image digests), a map of service YAML by name, and OPA policy files by relative path. Its `secrets` message holds the crypto YAML and service credentials. Each value has an immutable entry in `secret_versions` of the form `projects/<project>/secrets/<name>/versions/<number>`. [Schema](../proto/services/uniconfig.proto)
+
+| Command after `schematic-operator` | Result |
+| --- | --- |
+| `uni-config assemble --dir DIR` | Reads a config directory and writes the complete YAML, including secrets, to stdout. Pipe this output directly to its consumer. |
+| `validate FILE` | Checks an applied document and builds its deployment configs. |
+| `validate --record FILE` | Checks the record’s fields and required versions. A record must contain no secret values. |
+| `uni-config record FILE` | Prints the document with secret values removed and their versions retained. |
+| `uni-config digest FILE` | Prints the SHA-256 of the record’s deterministic binary protobuf encoding. The applied document and its record share this digest. |
+| `uni-config show --redacted FILE` | Prints YAML with each set secret replaced by `REDACTED`. |
+
+Use `-` for `FILE` to read stdin. Assembly reads `secret-versions.yaml` alongside `operator.yaml`, `images.yaml` and `services/`. It can read secret values from `crypto.yaml` and `service-secrets.yaml`, or from job variables named by `--crypto-from-env` and repeatable `--secret-from-env FIELD=VARIABLE`.
+
+Validation reports unknown fields by path and marks retired fields. It requires crypto with a root CA, an Apple key for a configured Apple provider, and a Gmail service account when mailbox has a non-null top-level `gmail`. Generated validation rejects placeholders and secret values below 128 bits of estimated entropy. The public operator and service YAML may contain no non-empty `client_secret` at any depth. Operator PKI, LLM credentials and the registry token belong in `secrets.crypto`.
+
+Every deployed container image, including init containers and local images, needs a digest. The current chart hard-codes `busybox:1.36` for init containers. Applied-document validation reports that image even when all configurable service images have pins.
+
+Top-level `tenants`, `tenant_configs` and `tenant_secrets` are refused, as is a `tenants/` directory during assembly. The fleet still uses `operator.tenants` and `operator.tenant_ids` when kernel refuses access to its records. Both remain accepted pending Jody’s answer to Q2 on tacplus-dev/operator#17 and the move tracked by tacplus-dev/kernel#69.
+
+The persistent `--uni-config FILE` flag expands the document before the command runs. An explicit `--dir` must be new, empty or a previous expansion. Each file is `0600` and each directory is `0700`. With no `--dir`, the operator creates a private temporary directory and removes it on command exit. In-cluster mode checks a file input every 30 seconds and stops its manager when the bytes change.
+
+Reading the uni-config Secret from the chart is step 4. Pipeline assembly is tracked by tacplus-dev/fleet-seatrials#28. Pods still receive service secrets through the step 2 path, which turns the `<svc>-pipeline-secrets` Secret into `/etc/tacplus/secrets.yaml`.

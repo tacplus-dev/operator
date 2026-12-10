@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+
+// Package operatorv1 defines the versioned deployment uni-config (#17).
+// The CLI assembles it from the deployment's config directory and versioned
+// secrets. Its record omits secret values and retains their immutable versions.
+// A breaking change to the document requires a new package.
+
+syntax = "proto3";
+
+package operatorv1;
+
+import "sys/spec.proto";
+
+// UniConfig is the uni-config. Its non-secret part is what a deployment
+// commits; every secret value is under secrets, so the operator can refuse
+// secret material that arrived through the committed part, and the record
+// drops exactly secrets.
+message UniConfig {
+  // operator is the operator's Config (operator.yaml with images.yaml's
+  // image_digests) as YAML text: topology, FQDN, mode, the optional services,
+  // the image pins. The operator parses it as operator.Config and refuses an
+  // unknown or retired key by its path, as for a typed field. It is text, not
+  // the message, because operator.Config still holds the PKI and the oauth
+  // providers' types, whose secret-looking fields tacplus's sensitive-name gate
+  // would have to see annotated in packages this one does not own once
+  // RedactUniConfig reaches them. It carries no secret: pki, llm_credential and
+  // gitlab_registry_token are refused here and belong in secrets.crypto.
+  string operator = 1 [(spec.assert_required) = true, (spec.assert_max_size) = 1048576];
+
+  // services is each platform or app service's config, keyed by service name:
+  // the YAML of services/<name>.yaml. Each is checked against that service's
+  // Config in the registry the operator embeds, which names an unknown
+  // service or key. Keyed by name, as Topology.app_services is, so an
+  // application's own services need no field here.
+  map<string, string> services = 2 [(spec.assert_max_size) = 256];
+
+  // 3 held tenants, each tenant's IdP config (tenants/<name>/oauth.yaml). A
+  // tenant's configuration is its own uni-config's, never the deployment's
+  // (decisions/deterministic-deployments-2026-11-02.md, addendum): a document
+  // that still sets it is refused as tenant-scoped.
+  reserved 3;
+  reserved "tenants";
+
+  // opa_policies is the OPA entitlements policy: each file under
+  // services/opa/, keyed by its path below that directory
+  // (e.g. "idp/claims.rego"), with its source as the value.
+  map<string, string> opa_policies = 4 [(spec.assert_max_size) = 256];
+
+  // secrets is the value of every secret the deployment uses, resolved from
+  // secret_versions. Present only in the document applied to the cluster:
+  // the record never holds it.
+  Secrets secrets = 5;
+
+  // secret_versions names, for each field of secrets by its path ("crypto",
+  // "oauth_apple_signin_key_p8"), the immutable secret version its value is:
+  // projects/<project>/secrets/<secret>/versions/<n>, never "latest". It is
+  // what the record keeps, so a known-good document says which secret it ran
+  // with without holding it.
+  map<string, string> secret_versions = 6 [(spec.assert_max_size) = 16, (spec.not_sensitive) = true];
+}
+
+// Secrets is the secret part of a uni-config: one field per secret version.
+// Every field is sensitive, so RedactUniConfig shows it as REDACTED; each is a
+// string in this package, which is what a generated Redact can see through. A
+// service credential here is scoped to the named service.
+message Secrets {
+  // A set value is checked against a 128-bit entropy floor, and a placeholder
+  // (REDACTED, changeme) is refused, so a redacted twin is never applied.
+  // Which ones a deployment needs is the operator's check (validate), by name.
+  option (spec.sensitive_message) = {min_entropy_bits: 128};
+
+  // crypto is crypto.yaml: the deployment's PKI (the root and cluster CAs, the
+  // per-node TLS and signing CAs, the edge certificates), and the
+  // llm_credential and gitlab_registry_token operator.Config fans out.
+  string crypto = 1;
+
+  // oauth_apple_signin_key_p8 is oauth.Secrets.apple_signin_key_p8, the Sign
+  // in with Apple key of the deployment's own sign-in.
+  string oauth_apple_signin_key_p8 = 2;
+
+  // mailbox_gmail_service_account_json is
+  // mailbox.Secrets.gmail_service_account_json, the crew-mail service account.
+  string mailbox_gmail_service_account_json = 3;
+}

@@ -36,6 +36,14 @@ Bootstrap workflow:
   schematic-operator apply                  Apply charts to Kubernetes (one-shot)
   schematic-operator apply --bundle <file>  Apply from pre-built bundle
 
+Uni-config:
+  schematic-operator validate [--record] <file|->       Validate a document or its record
+  schematic-operator uni-config assemble                Assemble a document from --dir
+  schematic-operator uni-config record <file|->          Print the record with secret versions
+  schematic-operator uni-config digest <file|->          Print the SHA-256 digest of the record
+  schematic-operator uni-config show --redacted <file|-> Show the document with secrets redacted
+  schematic-operator --uni-config <file|-> [command]    Expand into --dir or a private temporary directory
+
 Management:
   schematic-operator set-image-tag <tag>    Update container image tag
   schematic-operator set-mode <mode>        Switch between in-cluster and generate-only
@@ -93,7 +101,18 @@ func init() {
 }
 
 // Execute runs the root cobra command.
-func Execute() error {
+func Execute() (err error) {
+	defer func() {
+		if uniConfigTempDir != "" {
+			cleanupErr := os.RemoveAll(uniConfigTempDir)
+			if err == nil {
+				err = cleanupErr
+			}
+			configDir = ""
+			uniConfigTempDir = ""
+		}
+		loadedUniConfig = nil
+	}()
 	return rootCmd.Execute()
 }
 

@@ -1,10 +1,12 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 	dpv1 "github.com/tacplus-dev/deploymentproxy/api/v1"
@@ -145,7 +147,40 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error 
 		return fmt.Errorf("registering reconciler: %w", err)
 	}
 
-	return mgr.Start(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if uniConfigSource != "" && uniConfigSource != "-" {
+		changed := watchFile(ctx, uniConfigSource, loadedUniConfig, 30*time.Second)
+		go func() {
+			select {
+			case <-changed:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	return mgr.Start(ctx)
+}
+
+// watchFile signals the first readable version different from the one loaded.
+func watchFile(ctx context.Context, p string, loaded []byte, interval time.Duration) <-chan struct{} {
+	changed := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if data, err := os.ReadFile(p); err == nil && !bytes.Equal(data, loaded) {
+					close(changed)
+					return
+				}
+			}
+		}
+	}()
+	return changed
 }
 
 func runGenerate(cfg *protoOperator.Config, log *zap.Logger) error {
