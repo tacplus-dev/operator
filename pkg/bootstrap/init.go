@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -29,17 +30,6 @@ import (
 // --- run (default) ---
 
 func runOperator(cmd *cobra.Command, args []string) error {
-	dir := resolveConfigDir()
-
-	cfg, err := LoadConfig(dir)
-	if err != nil {
-		return err
-	}
-
-	if err := ValidateConfig(cfg); err != nil {
-		return err
-	}
-
 	// Through the chassis, not straight from zap: it wraps the sink in a redactor
 	// so a credential cannot reach the log through a structured FIELD. This path
 	// runs `operator run`, which reconciles a cluster holding the bootstrap crypto,
@@ -50,16 +40,48 @@ func runOperator(cmd *cobra.Command, args []string) error {
 	}
 	defer log.Sync() //nolint:errcheck
 
+	dir := resolveConfigDir()
+	operatorNS := os.Getenv("POD_NAMESPACE")
+	var get secretGetter
+	var secretData []byte
+	// In its own chart's pod (POD_NAMESPACE set, in a cluster) and without
+	// --uni-config, the operator runs from the namespace's uni-config Secret
+	// when it exists, and from the chart's config.* as before when it does not.
+	if uniConfigSource == "" && operatorNS != "" {
+		if restCfg, err := rest.InClusterConfig(); err == nil {
+			get, err = newSecretGetter(restCfg)
+			if err != nil {
+				return fmt.Errorf("creating uni-config Secret client: %w", err)
+			}
+			// One GET by name, bounded: an API server that never answers must not
+			// hold the operator in startup without a word.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			dir, secretData, err = useUniConfigSecret(ctx, get, operatorNS, dir, filepath.Join(os.TempDir(), "uni-config"), log)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		return err
+	}
+
+	if err := ValidateConfig(cfg); err != nil {
+		return err
+	}
+
 	switch cfg.GetMode() {
 	case protoOperator.OperatorMode_GENERATE_ONLY:
 		return runGenerate(cfg, log)
 
 	default: // IN_CLUSTER
-		return runInCluster(dir, cfg, log)
+		return runInCluster(dir, cfg, log, operatorNS, get, secretData)
 	}
 }
 
-func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error {
+func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operatorNS string, get secretGetter, secretData []byte) error {
 	log.Info("starting in-cluster operator", zap.String("config_dir", dir))
 
 	restCfg, err := ctrlcfg.GetConfig()
@@ -69,7 +91,6 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error 
 
 	// Determine the operator's own namespace for reading secrets (e.g. gitlab-registry).
 	// Standard Kubernetes pattern: inject via POD_NAMESPACE env var in the Deployment spec.
-	operatorNS := os.Getenv("POD_NAMESPACE")
 	if operatorNS == "" {
 		operatorNS = "schematic-operator"
 	}
@@ -149,11 +170,19 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger) error 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if uniConfigSource != "" && uniConfigSource != "-" {
-		changed := watchFile(ctx, uniConfigSource, loadedUniConfig, 30*time.Second)
+	var changed <-chan struct{}
+	if secretData != nil {
+		changed = watchUniConfigSecret(ctx, get, operatorNS, secretData, 30*time.Second)
+	} else if uniConfigSource != "" && uniConfigSource != "-" {
+		changed = watchFile(ctx, uniConfigSource, loadedUniConfig, 30*time.Second)
+	}
+	if changed != nil {
 		go func() {
 			select {
 			case <-changed:
+				if secretData != nil {
+					log.Info("the uni-config Secret changed; restarting to apply it")
+				}
 				cancel()
 			case <-ctx.Done():
 			}

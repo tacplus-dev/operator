@@ -1,6 +1,8 @@
 package helm
 
 import (
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"helm.sh/helm/v3/pkg/releaseutil"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8syaml "sigs.k8s.io/yaml"
 )
@@ -83,9 +86,7 @@ func TestOperatorChartDeliversImagesYAML(t *testing.T) {
 	}
 }
 
-// renderOperatorChart renders the operator's own chart with vals and returns
-// its objects' kind, name and namespace, and its Deployment.
-func renderOperatorChart(t *testing.T, vals map[string]interface{}) ([]metav1.PartialObjectMetadata, appsv1.Deployment) {
+func renderOperatorManifest(t *testing.T, vals map[string]interface{}) string {
 	t.Helper()
 	ch, err := helmloader.Load("../../helm")
 	if err != nil {
@@ -100,9 +101,16 @@ func renderOperatorChart(t *testing.T, vals map[string]interface{}) ([]metav1.Pa
 	if err != nil {
 		t.Fatalf("helm dry-run render: %v", err)
 	}
+	return rel.Manifest
+}
+
+// renderOperatorChart renders the operator's own chart with vals and returns
+// its objects' kind, name and namespace, and its Deployment.
+func renderOperatorChart(t *testing.T, vals map[string]interface{}) ([]metav1.PartialObjectMetadata, appsv1.Deployment) {
+	t.Helper()
 	var objs []metav1.PartialObjectMetadata
 	var dep appsv1.Deployment
-	for _, doc := range releaseutil.SplitManifests(rel.Manifest) {
+	for _, doc := range releaseutil.SplitManifests(renderOperatorManifest(t, vals)) {
 		var obj metav1.PartialObjectMetadata
 		if err := k8syaml.Unmarshal([]byte(doc), &obj); err != nil {
 			t.Fatal(err)
@@ -284,5 +292,70 @@ func TestOperatorChartPinsTheInitImage(t *testing.T) {
 	}
 	if !strings.HasPrefix(name, "busybox:") || strings.HasSuffix(name, ":latest") {
 		t.Errorf("extract-config image %q, want busybox at a release tag", image)
+	}
+}
+
+// The operator reads its uni-config Secret by name, with get alone, and only in
+// its own namespace (#17 step 4): no rule names it in a managed namespace.
+func TestOperatorRoleReadsOnlyTheUniConfigSecretByName(t *testing.T) {
+	manifest := renderOperatorManifest(t, map[string]interface{}{
+		"operator": map[string]interface{}{
+			"namespace": "schematic", "managedNamespaces": []interface{}{"other"},
+		},
+	})
+	roles := map[string][]rbacv1.PolicyRule{}
+	for _, doc := range releaseutil.SplitManifests(manifest) {
+		var role rbacv1.Role
+		if err := k8syaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind == "Role" {
+			roles[role.Namespace] = role.Rules
+		}
+	}
+	want := rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"secrets"},
+		ResourceNames: []string{"uni-config"}, Verbs: []string{"get"},
+	}
+	for _, ns := range []string{"schematic", "other"} {
+		rules, ok := roles[ns]
+		if !ok {
+			t.Fatalf("missing Role in %s", ns)
+		}
+		var named []rbacv1.PolicyRule
+		for _, rule := range rules {
+			if rule.ResourceNames != nil {
+				named = append(named, rule)
+			}
+		}
+		if ns == "schematic" && !reflect.DeepEqual(named, []rbacv1.PolicyRule{want}) {
+			t.Errorf("%s Role rules with resourceNames = %+v, want [%+v]", ns, named, want)
+		}
+		if ns == "other" && len(named) != 0 {
+			t.Errorf("%s Role has rules with resourceNames: %+v", ns, named)
+		}
+	}
+}
+
+// With the fleet's values (fleet-seatrials deploy/apply.sh: operator.deployment
+// and every config.* set) the chart renders byte for byte what it rendered
+// before the uni-config Secret was read (#17 step 4): the golden is that render.
+func TestOperatorChartRenderUnchangedWithoutUniConfig(t *testing.T) {
+	got := renderOperatorManifest(t, map[string]interface{}{
+		"operator": map[string]interface{}{
+			"deployment": "seatrials", "image": "img", "imagePullSecret": "", "localImages": "x",
+		},
+		"config": map[string]interface{}{
+			"settings": "deployment: seatrials\n", "crypto": "pki: {}\n",
+			"images": "image_digests: {}\n", "bundle": "c2VydmljZXMK",
+		},
+	})
+	const golden = "testdata/operator-chart-fleet.golden.yaml"
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("fleet chart render differs from %s", golden)
 	}
 }

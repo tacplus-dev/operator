@@ -37,15 +37,18 @@ import (
 
 // The uni-config (#17) is the one document that defines a deployment:
 // operatorv1.UniConfig (proto/services/uniconfig.proto). The deployment's
-// pipeline will assemble it in memory and apply it as one namespaced Secret
-// (tacplus-dev/fleet-seatrials#28); the chart does not read that Secret yet.
+// pipeline can apply it as one namespaced Secret for the in-cluster operator.
 //
-// The rest of the operator works from a config directory (operator.yaml,
-// crypto.yaml, services/), and writes into it as it generates, so --uni-config
-// expands the document into a directory private to the process (0700, every
-// file 0600) and works from there. That directory is working state, not a
-// second source: it is rebuilt from the uni-config at every start.
+// The rest of the operator reads and writes a config directory. Both the
+// Secret and --uni-config expand into a private directory (0700, files 0600)
+// rebuilt from the document at startup.
 const (
+	// UniConfigSecretName is the Secret in the operator's namespace that
+	// carries the deployment's uni-config, read by GET through the API only.
+	UniConfigSecretName = "uni-config"
+	// UniConfigSecretKey is that Secret's one key: the serialized UniConfig.
+	UniConfigSecretKey = "uni-config"
+
 	// ServiceSecretsFile holds, in an expanded uni-config, the services' own
 	// secrets (everything under secrets but crypto). Nothing renders it yet:
 	// pods still read the <svc>-pipeline-secrets Secret as SECRETS_PATH.

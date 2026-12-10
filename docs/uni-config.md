@@ -24,4 +24,13 @@ Top-level `tenants`, `tenant_configs` and `tenant_secrets` are refused, as is a 
 
 The persistent `--uni-config FILE` flag expands the document before the command runs. An explicit `--dir` must be new, empty or a previous expansion. Each file is `0600` and each directory is `0700`. With no `--dir`, the operator creates a private temporary directory and removes it on command exit. In-cluster mode checks a file input every 30 seconds and stops its manager when the bytes change.
 
-Reading the uni-config Secret from the chart is step 4. Pipeline assembly is tracked by tacplus-dev/fleet-seatrials#28. Pods still receive service secrets through the step 2 path, which turns the `<svc>-pipeline-secrets` Secret into `/etc/tacplus/secrets.yaml`.
+## In the cluster: the `uni-config` Secret (#17 step 4)
+
+The in-cluster operator (its chart's pod: `POD_NAMESPACE` set, run without `--uni-config`) reads a Secret named `uni-config` in its own namespace, key `uni-config` (the serialized document), with one GET through the API at start. The Secret is never mounted. Its chart's Role grants `get` on `secrets` with `resourceNames: [uni-config]`, in the operator's namespace only. A deployment's operator (`operator.deployment` set) gets its Role from the deployment's pipeline, which must grant the same `get`.
+
+- **Absent** (NotFound): the operator runs from the chart's `config.*` exactly as before. The chart renders the same bytes.
+- **Present**: the Secret is the deployment's only source. It is parsed and checked as `validate` parses it, then expanded into `/tmp/uni-config` (the pod's `/tmp` emptyDir; `0700`, files `0600`, replaced whole at each start). The operator logs one line naming the Secret and the record's digest. It polls the Secret by GET every 30 seconds and exits when the content changes or the Secret is gone, so the container restarts on the new document. The services then roll through their own config checksums.
+- **Present beside `config.*`**: refused at start, naming each `config.*` value that is set (`config.settings` and `config.crypto` when non-empty, `config.images` and `config.bundle` when set). Nothing is merged and nothing is compared. Install the chart without `config.*`, or delete the Secret.
+- **Invalid or unreadable**: refused at start. Errors name the field (an unknown field, a missing required secret) or the Secret and the HTTP status, and never a value. A Forbidden or a timeout is not treated as absent.
+
+Pipeline assembly is tracked by tacplus-dev/fleet-seatrials#28. Pods still receive service secrets through the step 2 path, which turns the `<svc>-pipeline-secrets` Secret into `/etc/tacplus/secrets.yaml`.

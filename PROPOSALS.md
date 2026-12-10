@@ -50,6 +50,13 @@ the looper then marks it `promoted` or `declined` here with the date.
   where the test tenants' sign-in slices go). Without it, `validate` asks for `secret-versions.yaml` (`crypto`, and
   `oauth_apple_signin_key_p8` for the Apple provider), then for every image by digest (`images.yaml` from
   `scripts/resolve-digests.sh`) and the init image above. `services/oauth.yaml` holds no `client_secret`.
+- **The fleet's side of the `uni-config` Secret** (2026-12-10, #17 step 4, for tacplus-dev/fleet-seatrials#28,
+  step 5). The operator reads the Secret when it exists and refuses it beside any `config.*`, so step 5 applies the
+  Secret and runs `helm upgrade` without `config.*` in one go. The fleet's deploy/operator-role.yaml already grants
+  `get` on every Secret in the platform namespace, and the operator needs no more. The Secret's change restarts the
+  operator by its own poll, not a chart checksum: `helm template` cannot see a Secret, so a `lookup` annotation would
+  be empty in the fleet's diff, and a `kubectl apply` of the Secret alone would roll nothing. Removing `config.*`
+  from the chart is step 6.
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes

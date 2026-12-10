@@ -1,0 +1,244 @@
+---
+# Source: schematic-operator/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: operator
+  namespace: tac-seatrials
+  labels:
+    app.kubernetes.io/name: schematic-operator
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: schematic-operator-0.1.0
+---
+# Source: schematic-operator/templates/configmap.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: schematic-operator-crypto
+  namespace: tac-seatrials
+  labels:
+    app.kubernetes.io/name: schematic-operator
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: schematic-operator-0.1.0
+type: Opaque
+stringData:
+  crypto.yaml: "pki: {}\n"
+---
+# Source: schematic-operator/templates/configmap.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: schematic-operator-bundle
+  namespace: tac-seatrials
+  labels:
+    app.kubernetes.io/name: schematic-operator
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: schematic-operator-0.1.0
+type: Opaque
+stringData:
+  config-bundle.tar.gz.b64: "c2VydmljZXMK"
+---
+# Source: schematic-operator/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: schematic-operator-config
+  namespace: tac-seatrials
+  labels:
+    app.kubernetes.io/name: schematic-operator
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: schematic-operator-0.1.0
+data:
+  operator.yaml: "deployment: seatrials\n"
+  images.yaml: "image_digests: {}\n"
+---
+# Source: schematic-operator/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schematic-operator
+  namespace: tac-seatrials
+  labels:
+    app.kubernetes.io/name: schematic-operator
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: schematic-operator-0.1.0
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: schematic-operator
+  template:
+    metadata:
+      annotations:
+        checksum/config-settings: "1f5853e78f5f8cf9afd4c9d851e4493071219dcf7668bf733980f90267ef82f8"
+        checksum/config-crypto: "bef96afdde76061600bccd0c6f39dba9622606361efdc26503c9f49e31dec10f"
+        checksum/config-bundle: "6b9f9e3b56ff24ebebf25bb67c5f402839fe5f3ef5a47b4265a8a9af0f53ccd7"
+        checksum/config-images: "8de57ed08d231c6ccf5cc1cd447c4edc04eaf4dbc1f0c6a264d73f271201078c"
+      labels:
+        app: schematic-operator
+        app.kubernetes.io/name: schematic-operator
+        app.kubernetes.io/managed-by: Helm
+        helm.sh/chart: schematic-operator-0.1.0
+    spec:
+      serviceAccountName: operator
+      automountServiceAccountToken: false
+      # The release image's non-root user (#26), said here too, so no container
+      # of this pod runs as root (#39).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - key: kubernetes.io/arch
+        operator: Equal
+        value: arm64
+        effect: NoSchedule
+      
+      initContainers:
+      - name: extract-config
+        # Pinned by digest (#41, trivy KSV-0125): busybox 1.38.0's multi-arch
+        # index, what busybox:latest was when it was pinned.
+        image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+        command:
+        - sh
+        - -c
+        - |
+          echo "Extracting config bundle..."
+          base64 -d /bundle/config-bundle.tar.gz.b64 | tar -xz -C /config
+          chmod -R a+rX /config
+          echo "Extracted:"
+          find /config/services /config/creds -type f 2>/dev/null | sort
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: config-mutable
+          mountPath: /config
+        - name: config-bundle
+          mountPath: /bundle
+          readOnly: true
+      containers:
+      - name: schematic-operator
+        image: img
+        imagePullPolicy: IfNotPresent
+        args:
+        - "--dir=/config"
+        env:
+        - name: SCHEMATIC_OPERATOR_DIR
+          value: /config
+        # The root filesystem is read-only: whatever the operator or the helm
+        # SDK keeps under a home goes to the /tmp emptyDir instead.
+        - name: HOME
+          value: /tmp
+        - name: HELM_CACHE_HOME
+          value: /tmp/helm/cache
+        - name: HELM_CONFIG_HOME
+          value: /tmp/helm/config
+        - name: HELM_DATA_HOME
+          value: /tmp/helm/data
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        # Mirrors the SCHEMATIC_LOCAL_IMAGES env var the one-shot `apply` CLI
+        # reads from its shell (pkg/helm/generator.go imageRefProj) so the
+        # in-cluster reconciler resolves the same image references instead of
+        # always falling back to the released images on ghcr.io/tacplus-dev.
+        - name: SCHEMATIC_LOCAL_IMAGES
+          value: "x"
+        ports:
+        - containerPort: 8080
+          name: metrics
+        resources:
+          limits:
+            cpu: 500m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: kubernetes-api-token
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        - name: kernel-token
+          mountPath: /var/run/secrets/schematic/kernel
+          readOnly: true
+        # The config directory the operator writes, in either layout: the
+        # extracted bundle, or empty without one.
+        - name: config-mutable
+          mountPath: /config
+        - name: tmp
+          mountPath: /tmp
+        # The operator holds a kernel identity of its own, from the kernel-token
+        # mount (the path every other service's chart gives it,
+        # pkg/helm/generator.go withKernelServiceAuth). It generates its own
+        # chassis bootstrap config at runtime from its PKI and topology, naming
+        # that token in k8s_token_file, and writes it here, at tacplus 2.8's fixed
+        # /etc/tacplus/bootstrap.yaml (#75). The reconciler uses this identity to
+        # read kernel's tenant records (pkg/bootstrap/kernelconfigstate.go).
+        - name: chassis-bootstrap
+          mountPath: /etc/tacplus
+        # operator.yaml and crypto.yaml overlaid on top of the extracted bundle
+        - name: config
+          mountPath: /config/operator.yaml
+          subPath: operator.yaml
+        - name: crypto
+          mountPath: /config/crypto.yaml
+          subPath: crypto.yaml
+        - name: config
+          mountPath: /config/images.yaml
+          subPath: images.yaml
+          readOnly: true
+      volumes:
+      - name: kubernetes-api-token
+        projected:
+          defaultMode: 0444
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
+      - name: kernel-token
+        projected:
+          defaultMode: 0444
+          sources:
+          - serviceAccountToken:
+              path: token
+              audience: schematic-kernel
+              expirationSeconds: 3600
+      - name: config
+        configMap:
+          name: schematic-operator-config
+      - name: crypto
+        secret:
+          secretName: schematic-operator-crypto
+      - name: config-mutable
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+      - name: chassis-bootstrap
+        emptyDir: {}
+      - name: config-bundle
+        secret:
+          secretName: schematic-operator-bundle

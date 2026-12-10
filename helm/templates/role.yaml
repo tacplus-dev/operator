@@ -14,6 +14,14 @@ metadata:
   labels:
     {{- include "schematic-operator.labels" $ | nindent 4 }}
 rules:
+  {{- if eq $ns $.Values.operator.namespace }}
+  # The operator reads its deployment's uni-config Secret by name with only GET
+  # through the API. The Secret is never mounted.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["uni-config"]
+    verbs: ["get"]
+  {{- end }}
   # Workload objects in the generated service chart.
   - apiGroups: [""]
     resources:
