@@ -64,6 +64,8 @@ const (
 // serviceNameRe is what a services key may be: it names a file.
 var serviceNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
+var secretFieldNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+
 // secretVersionRe is an immutable secret version: a numbered Secret Manager
 // version, never an alias such as "latest" that resolves at deploy time
 // (decisions/deterministic-deployments-2026-11-02.md).
@@ -198,6 +200,10 @@ func unknownFields(md protoreflect.MessageDescriptor, node any, at string) []str
 			fd = md.Fields().ByJSONName(k)
 		}
 		if fd == nil {
+			if (at == "secrets" || strings.HasPrefix(at, "secrets.")) && !secretFieldNameRe.MatchString(k) {
+				out = append(out, "secrets.<unnamed key>")
+				continue
+			}
 			reserved := md.ReservedNames()
 			for i := 0; i < reserved.Len(); i++ {
 				name := string(reserved.Get(i))
@@ -704,26 +710,41 @@ func loadSecretVersions(dir string) (map[string]string, error) {
 	return versions, nil
 }
 
+func removePreviousExpansion(dir string, removeAll func(string) error) error {
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+		// A directory this expanded before (the in-cluster operator's
+		// working directory, which outlives its container's restart on a new
+		// uni-config) is replaced whole; any other is refused.
+		markerPath := filepath.Join(dir, uniConfigExpandedMarker)
+		marker, err := os.Lstat(markerPath)
+		if err != nil || !marker.Mode().IsRegular() || marker.Size() != 0 {
+			return fmt.Errorf("expanding the uni-config: %s is not empty", dir)
+		}
+		for _, e := range entries {
+			// An interrupted cleanup must still be recognizable on the next start.
+			if e.Name() == uniConfigExpandedMarker {
+				continue
+			}
+			if err := removeAll(filepath.Join(dir, e.Name())); err != nil {
+				return fmt.Errorf("expanding the uni-config: %w", err)
+			}
+		}
+		if err := removeAll(markerPath); err != nil {
+			return fmt.Errorf("expanding the uni-config: %w", err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // ExpandUniConfig writes a parsed uni-config into dir as the config directory
 // the rest of the operator reads. dir must not exist yet, be empty, or be one
 // ExpandUniConfig wrote, which it replaces whole: two deployments' files, or
 // two uni-configs', must never mix. The secret files are readable by their
 // owner only.
 func ExpandUniConfig(uc *protoOperatorV1.UniConfig, dir string) error {
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
-		// A directory this expanded before (the in-cluster operator's
-		// working directory, which outlives its container's restart on a new
-		// uni-config) is replaced whole; any other is refused.
-		marker, err := os.Lstat(filepath.Join(dir, uniConfigExpandedMarker))
-		if err != nil || !marker.Mode().IsRegular() || marker.Size() != 0 {
-			return fmt.Errorf("expanding the uni-config: %s is not empty", dir)
-		}
-		for _, e := range entries {
-			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-				return fmt.Errorf("expanding the uni-config: %w", err)
-			}
-		}
-	} else if err != nil && !os.IsNotExist(err) {
+	if err := removePreviousExpansion(dir, os.RemoveAll); err != nil {
 		return err
 	}
 	if err := makeExpansionDir(dir); err != nil {

@@ -48,19 +48,20 @@ func runOperator(cmd *cobra.Command, args []string) error {
 	// --uni-config, the operator runs from the namespace's uni-config Secret
 	// when it exists, and from the chart's config.* as before when it does not.
 	if uniConfigSource == "" && operatorNS != "" {
-		if restCfg, err := rest.InClusterConfig(); err == nil {
-			get, err = newSecretGetter(restCfg)
-			if err != nil {
-				return fmt.Errorf("creating uni-config Secret client: %w", err)
-			}
-			// One GET by name, bounded: an API server that never answers must not
-			// hold the operator in startup without a word.
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			dir, secretData, err = useUniConfigSecret(ctx, get, operatorNS, dir, filepath.Join(os.TempDir(), "uni-config"), log)
-			cancel()
-			if err != nil {
-				return err
-			}
+		restCfg, err := rest.InClusterConfig()
+		if err != nil {
+			return fmt.Errorf("reading the uni-config Secret needs the in-cluster API: %w", err)
+		}
+		get, err = newSecretGetter(restCfg)
+		if err != nil {
+			return fmt.Errorf("creating uni-config Secret client: %w", err)
+		}
+		// A stalled API server must not hold the operator in startup indefinitely.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		dir, secretData, err = useUniConfigSecret(ctx, get, operatorNS, dir, filepath.Join(os.TempDir(), "uni-config"), log)
+		cancel()
+		if err != nil {
+			return err
 		}
 	}
 	cfg, err := LoadConfig(dir)

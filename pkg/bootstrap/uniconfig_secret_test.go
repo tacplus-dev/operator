@@ -57,6 +57,9 @@ func TestUseUniConfigSecret(t *testing.T) {
 	}
 	missingCrypto := proto.CloneOf(uc)
 	missingCrypto.Secrets.Crypto = ""
+	unpinned := editUniConfig(t, func(d map[string]any) {
+		delete(child(d, "operator", "image_digests"), "kernel")
+	})
 	secret := func(data []byte) *corev1.Secret {
 		return &corev1.Secret{Data: map[string][]byte{"uni-config": data}}
 	}
@@ -71,8 +74,10 @@ func TestUseUniConfigSecret(t *testing.T) {
 		{name: "present", secret: secret(data)},
 		{name: "unknown field", secret: secret(append(bytes.Clone(data), []byte("\nbogus_field: 1\n")...)), wantError: "bogus_field"},
 		{name: "missing crypto", secret: secret(mustUniConfigYAML(t, missingCrypto)), wantError: "secrets.crypto"},
+		{name: "unpinned kernel", secret: secret(unpinned), wantError: "images must be pinned by digest"},
 		{name: "settings conflict", secret: secret(data), legacy: []string{"config.settings"}, wantError: "config.settings"},
 		{name: "bundle conflict", secret: secret(data), legacy: []string{"config.bundle"}, wantError: "config.bundle"},
+		{name: "credentials-only bundle", secret: secret(data), legacy: []string{"creds/x"}, wantError: "config.bundle"},
 		{name: "crypto and images conflict", secret: secret(data), legacy: []string{"config.crypto", "config.images"}, wantError: "config.crypto, config.images"},
 		{name: "forbidden", getErr: apierrors.NewForbidden(resource, "uni-config", fmt.Errorf("server detail: %s", testAppleKey)), wantError: "schematic/uni-config"},
 		{name: "missing key", secret: &corev1.Secret{Data: map[string][]byte{"other": []byte(testAppleKey)}}, wantError: `Secret schematic/uni-config has no key "uni-config"`},
@@ -81,8 +86,10 @@ func TestUseUniConfigSecret(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			legacy := t.TempDir()
 			expand := filepath.Join(t.TempDir(), "uni-config")
-			writeTestFile(t, filepath.Join(legacy, OperatorSettingsFile), "")
-			writeTestFile(t, filepath.Join(legacy, OperatorCryptoFile), " \n\t")
+			if tc.name != "credentials-only bundle" {
+				writeTestFile(t, filepath.Join(legacy, OperatorSettingsFile), "")
+				writeTestFile(t, filepath.Join(legacy, OperatorCryptoFile), " \n\t")
+			}
 			for _, value := range tc.legacy {
 				switch value {
 				case "config.settings":
@@ -95,6 +102,8 @@ func TestUseUniConfigSecret(t *testing.T) {
 					if err := os.Mkdir(filepath.Join(legacy, "services"), 0700); err != nil {
 						t.Fatal(err)
 					}
+				case "creds/x":
+					writeTestFile(t, filepath.Join(legacy, value), "credential")
 				}
 			}
 
@@ -171,6 +180,42 @@ func TestUseUniConfigSecret(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunOperatorRequiresInClusterAPIForUniConfigSecret(t *testing.T) {
+	previousLogger := zap.L()
+	t.Cleanup(func() { zap.ReplaceGlobals(previousLogger) })
+	t.Setenv("POD_NAMESPACE", "schematic")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("SCHEMATIC_OPERATOR_DIR", t.TempDir())
+	err := runOperator(rootCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "reading the uni-config Secret needs the in-cluster API:") {
+		t.Fatalf("unexpected startup error: %v", err)
+	}
+}
+
+func TestWatchUniConfigSecretRetriesAStalledGet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = time.Second
+		calls := 0
+		get := func(ctx context.Context, ns, name string) (*corev1.Secret, error) {
+			calls++
+			if calls == 1 {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return &corev1.Secret{Data: map[string][]byte{name: []byte("new")}}, nil
+		}
+		changed := watchUniConfigSecret(t.Context(), get, "schematic", []byte("loaded"), interval)
+		select {
+		case <-changed:
+			if calls != 2 {
+				t.Fatalf("reported a change after %d GETs, want 2", calls)
+			}
+		case <-time.After(4 * interval):
+			t.Fatal("stalled GET prevented the next poll from reporting a change")
+		}
+	})
 }
 
 // A changed or deleted Secret restarts the operator; a transient error does not.

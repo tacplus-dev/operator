@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,6 +264,23 @@ func TestParseUniConfigRefusesUnknownFields(t *testing.T) {
 				t.Fatalf("ParseUniConfig error = %v, want it to name %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseUniConfigRedactsUnknownSecretKeys(t *testing.T) {
+	const pasted = "MIGHAgEAMBMGByqGSM49AgEG+/secret=="
+	long := strings.Repeat("a", 65)
+	data := []byte("secrets:\n  \"" + pasted + "\": x\n  " + long + ": x\n  bogus_field: x\n")
+	_, err := ParseUniConfig(data)
+	if err == nil {
+		t.Fatal("accepted unknown keys under secrets")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, pasted) || strings.Contains(msg, long) {
+		t.Fatal("error disclosed an unknown secret key")
+	}
+	if strings.Count(msg, "secrets.<unnamed key>") != 2 || !strings.Contains(msg, "secrets.bogus_field") {
+		t.Fatalf("unexpected unknown fields: %v", err)
 	}
 }
 
@@ -636,6 +654,46 @@ func TestExpandUniConfigReplacesItsOwnExpansion(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "services", "llmproxy.yaml")); err != nil {
 		t.Errorf("the new uni-config's services/llmproxy.yaml is missing: %v", err)
+	}
+}
+
+func TestExpandUniConfigResumesInterruptedCleanup(t *testing.T) {
+	uc, err := AssembleUniConfig(uniConfigFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stopAt := range []string{"leftover", uniConfigExpandedMarker} {
+		t.Run(stopAt, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, uniConfigExpandedMarker)
+			leftover := filepath.Join(dir, "leftover")
+			writeTestFile(t, marker, "")
+			writeTestFile(t, leftover, "stale")
+			interrupt := errors.New("cleanup interrupted")
+			err := removePreviousExpansion(dir, func(path string) error {
+				if filepath.Base(path) == stopAt {
+					return interrupt
+				}
+				return os.RemoveAll(path)
+			})
+			if !errors.Is(err, interrupt) {
+				t.Fatalf("cleanup error = %v, want interruption", err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("interrupted cleanup lost its marker: %v", err)
+			}
+			if stopAt == uniConfigExpandedMarker {
+				if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+					t.Fatalf("leftover still present at marker removal: %v", err)
+				}
+			}
+			if err := ExpandUniConfig(uc, dir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+				t.Fatalf("leftover survived expansion: %v", err)
+			}
+		})
 	}
 }
 

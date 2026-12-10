@@ -82,8 +82,16 @@ func legacyChartConfig(dir string) []string {
 	if _, err := os.Stat(filepath.Join(dir, OperatorImagesFile)); !os.IsNotExist(err) {
 		values = append(values, "config.images")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "services")); !os.IsNotExist(err) {
-		values = append(values, "config.bundle")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return append(values, "config.bundle")
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case OperatorSettingsFile, OperatorCryptoFile, OperatorImagesFile:
+		default:
+			return append(values, "config.bundle")
+		}
 	}
 	return values
 }
@@ -101,6 +109,9 @@ func useUniConfigSecret(ctx context.Context, get secretGetter, namespace, legacy
 	}
 	if values := legacyChartConfig(legacyDir); len(values) != 0 {
 		return "", nil, fmt.Errorf("uni-config: both the Secret %s/%s and the chart's %s are set: the uni-config is the deployment's one source, so install the chart without config.* (or delete the Secret to run from config.*); nothing is merged", namespace, UniConfigSecretName, strings.Join(values, ", "))
+	}
+	if err := ValidateUniConfig(data); err != nil {
+		return "", nil, err
 	}
 	uc, err := ParseUniConfig(data)
 	if err != nil {
@@ -128,7 +139,9 @@ func watchUniConfigSecret(ctx context.Context, get secretGetter, namespace strin
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				secret, err := get(ctx, namespace, UniConfigSecretName)
+				pollCtx, cancel := context.WithTimeout(ctx, interval)
+				secret, err := get(pollCtx, namespace, UniConfigSecretName)
+				cancel()
 				if apierrors.IsNotFound(err) || (err == nil && !bytes.Equal(secret.Data[UniConfigSecretKey], loaded)) {
 					close(changed)
 					return
