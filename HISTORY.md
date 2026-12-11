@@ -80,3 +80,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-11 project looper: tacplus pin → main d235a070 (#1261 no network write on fleet config roots, #1260 flock purge) and build image 20261211-b087e16 (go1.27.5, x/net 0.64.0; tacplus#1169)
 - 2026-12-11 project looper: tacplus pin → main 6c553eec, tacplus's release commit (same compiler as d235a070; D4 matches records by exact commit; tacplus#1169)
 - 2026-12-11 project looper tacplus#1169: kernel.yaml's trace_roles reached no kernel: KernelSourceConfig had no field for it, so the loader dropped it (seatrials' requester_may_watch, Jody's 12-10 approval, was never in effect) and every rewrite of kernel.yaml stripped it; it is now read, rendered into kernel.Config.trace_roles and kept by the rewrite; unset, kernel's default as before.
+- 2026-12-11 project looper: tacplus pin → main 7fcf10b4, the rustls 0.23.49 builder fix (D4 matches records by exact commit; tacplus#1169)
