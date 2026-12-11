@@ -278,6 +278,17 @@ func tenantNamespaceRego(idps []TenantIdp) string {
 		b.WriteString(exactNamespaceRule(idp))
 	}
 
+	for _, idp := range issuerOnlyBindings(idps) {
+		b.WriteString(issuerNamespaceRule(idp))
+	}
+
+	b.WriteString(tenantNamespaceRegoFooter)
+	return b.String()
+}
+
+// issuerOnlyBindings returns the first provider for each issuer that names
+// exactly one tenant, counting both providers and claim matchers.
+func issuerOnlyBindings(idps []TenantIdp) []TenantIdp {
 	byIssuer := map[string]map[string]bool{}
 	for _, idp := range idps {
 		if byIssuer[idp.IssuerURL] == nil {
@@ -285,16 +296,15 @@ func tenantNamespaceRego(idps []TenantIdp) string {
 		}
 		byIssuer[idp.IssuerURL][idp.TenantNamespace] = true
 	}
+	var bindings []TenantIdp
 	for _, idp := range idps {
 		if idp.ClaimKey != "" || len(byIssuer[idp.IssuerURL]) != 1 {
 			continue
 		}
 		delete(byIssuer, idp.IssuerURL)
-		b.WriteString(issuerNamespaceRule(idp))
+		bindings = append(bindings, idp)
 	}
-
-	b.WriteString(tenantNamespaceRegoFooter)
-	return b.String()
+	return bindings
 }
 
 // exactNamespaceRule is the namespace rule matching issuer AND audience.

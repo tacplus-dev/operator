@@ -53,6 +53,7 @@ Management:
   schematic-operator add-profile <id>       Create or update an entitlement profile
   schematic-operator approve-tenant <name>  Approve tenant-requests/<name>.yaml as a new tenant
   schematic-operator sync-tenant-rules <name> Sync an existing tenant's oauth.yaml rules into namespace.rego and static.rego
+  schematic-operator tenant-routing         Print the tenant sign-in routing table as JSON Lines
   schematic-operator set-deploy-list <file> Set the deploy list filter
   schematic-operator unset-deploy-list      Remove deploy list (deploy all)
   schematic-operator merge <svc> <file>     Deep-merge YAML into a service config
@@ -85,6 +86,7 @@ func init() {
 	rootCmd.AddCommand(addProfileCmd)
 	rootCmd.AddCommand(approveTenantCmd)
 	rootCmd.AddCommand(syncTenantRulesCmd)
+	rootCmd.AddCommand(tenantRoutingCmd)
 	rootCmd.AddCommand(recoverReleaseCmd)
 	rootCmd.AddCommand(setDeployListCmd)
 	rootCmd.AddCommand(unsetDeployListCmd)
