@@ -780,3 +780,35 @@ func TestEnsureServiceDelegatesPreservesWorkloadBroker(t *testing.T) {
 		t.Fatal("coop delegate not found")
 	}
 }
+
+// TestEnsureServiceDelegatesPreservesTraceRoles pins the round trip of
+// kernel.yaml's trace_roles through the operator's rewrite
+// (tacplus-dev/tacplus#1169), as for auth_broker_kinds.
+func TestEnsureServiceDelegatesPreservesTraceRoles(t *testing.T) {
+	dir := t.TempDir()
+	kernelPath := setupKernelYAML(t, dir, nil)
+	src, err := LoadKernelSourceConfig(kernelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.TraceRoles = &SourceTraceRoles{TenantServices: []string{"skipper"}, RequesterMayWatch: true}
+	data, err := yaml.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kernelPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &protoOperator.Config{Topology: &protoOperator.Topology{KernelNodes: 1, GatewayNodes: 1}}
+	if err := EnsureServiceDelegates(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadKernelSourceConfig(kernelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TraceRoles == nil || !got.TraceRoles.RequesterMayWatch ||
+		len(got.TraceRoles.TenantServices) != 1 || got.TraceRoles.TenantServices[0] != "skipper" {
+		t.Fatalf("trace_roles after the rewrite = %+v, want tenant [skipper], requester_may_watch", got.TraceRoles)
+	}
+}

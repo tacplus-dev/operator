@@ -48,6 +48,19 @@ type KernelSourceConfig struct {
 	// Delegates (added by add-api-key / init cluster)
 	Delegates []SourceDelegate `yaml:"delegates,omitempty"`
 	Grants    []SourceGrant    `yaml:"grants,omitempty"`
+
+	// TraceRoles is kernel.Config.trace_roles (kernel#113): unset, kernel's
+	// default (the Skipper and the Admiral); set, exactly what it lists.
+	// Without this field the loader dropped a deployment's trace_roles and
+	// every rewrite of kernel.yaml stripped it (tacplus-dev/tacplus#1169).
+	TraceRoles *SourceTraceRoles `yaml:"trace_roles,omitempty"`
+}
+
+// SourceTraceRoles is kernel.TraceRoles in the source format.
+type SourceTraceRoles struct {
+	TenantServices    []string `yaml:"tenant_services,omitempty"`
+	PlatformServices  []string `yaml:"platform_services,omitempty"`
+	RequesterMayWatch bool     `yaml:"requester_may_watch,omitempty"`
 }
 
 // TLSSourceConfig holds base64-encoded TLS cert and key.
@@ -616,6 +629,13 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 			Level:       protoLogger.Level_LEVEL_DEBUG,
 			OutputPaths: []string{"stdout"},
 		},
+	}
+	if tr := kernelCfg.TraceRoles; tr != nil {
+		kernelConfig.TraceRoles = &protoKernel.TraceRoles{
+			TenantServices:    tr.TenantServices,
+			PlatformServices:  tr.PlatformServices,
+			RequesterMayWatch: tr.RequesterMayWatch,
+		}
 	}
 	protoKernel.ConfigDefaults(kernelConfig)
 	protoHazelcast.NetworkConfigDefaults(kernelConfig.Network)

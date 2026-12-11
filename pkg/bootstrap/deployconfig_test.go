@@ -997,3 +997,44 @@ func TestServiceConfigProviderCachesPki(t *testing.T) {
 		t.Fatal("kernel0 config changed between reconciles")
 	}
 }
+
+// TestBuildKernelConfigRendersTraceRoles pins kernel.yaml's trace_roles into
+// the kernel Config the operator emits (tacplus-dev/tacplus#1169): the loader
+// had no field for it, so a fleet's trace_roles (seatrials' requester_may_watch)
+// never reached kernel; unset, kernel keeps its own default.
+func TestBuildKernelConfigRendersTraceRoles(t *testing.T) {
+	dir := t.TempDir()
+	servicesDir := filepath.Join(dir, "services")
+	if err := os.MkdirAll(servicesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kernelYAML := []byte(`trace_roles:
+  tenant_services: [skipper]
+  platform_services: [admiral]
+  requester_may_watch: true
+`)
+	if err := os.WriteFile(filepath.Join(servicesDir, "kernel.yaml"), kernelYAML, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := BuildKernelConfigProto(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := cfg.GetTraceRoles()
+	if tr == nil || !tr.GetRequesterMayWatch() ||
+		len(tr.GetTenantServices()) != 1 || tr.GetTenantServices()[0] != "skipper" ||
+		len(tr.GetPlatformServices()) != 1 || tr.GetPlatformServices()[0] != "admiral" {
+		t.Fatalf("trace_roles = %v, want tenant [skipper], platform [admiral], requester_may_watch", tr)
+	}
+
+	if err := os.WriteFile(filepath.Join(servicesDir, "kernel.yaml"), []byte("delegates: []\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = BuildKernelConfigProto(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GetTraceRoles() != nil {
+		t.Fatalf("trace_roles = %v, want unset (kernel's default)", cfg.GetTraceRoles())
+	}
+}
