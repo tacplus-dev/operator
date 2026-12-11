@@ -1,6 +1,6 @@
 module github.com/tacplus-dev/operator
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/dsnet/compress v0.0.1
