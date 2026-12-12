@@ -18,6 +18,12 @@ src: proto
 # every service's config and state, as kernel does; depends alone would scope
 # the services holder to the entries listed below.
 states: all
+# fleet-built: a fleet builds the operator against its own merged protos, never
+# running a released image: states: all generates it from every service's config
+# and state in the fleet, so an image built against another set of types would
+# not match (tacplus-dev/tacplus#1038; tacplus docs/USER.md, "Which services a
+# fleet builds").
+fleet-built: true
 depends:
   - kernel
   - oauth
