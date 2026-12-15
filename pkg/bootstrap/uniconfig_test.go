@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
 
@@ -368,8 +371,19 @@ func TestParseUniConfigNamesMissingSecrets(t *testing.T) {
 	}{
 		{"no secrets", func(d map[string]any) { delete(d, "secrets") }, "secrets.crypto"},
 		{"no crypto", func(d map[string]any) { delete(child(d, "secrets"), "crypto") }, "secrets.crypto"},
-		{"no crypto version", func(d map[string]any) { delete(d, "secret_versions"); delete(d, "secretVersions") }, "secret_versions.crypto"},
+		{"partial version map", func(d map[string]any) {
+			appleVersion(d)
+			delete(child(d, "secret_versions"), "crypto")
+		}, "secret_versions.crypto"},
 		{"no root CA", func(d map[string]any) { child(d, "secrets")["crypto"] = "llm_credential: " + testAppleKey + "\n" }, "pki.root_ca"},
+		{"apple without key or versions", func(d map[string]any) {
+			delete(d, "secret_versions")
+			child(d, "services")["oauth"] = "providers:\n  - name: apple\n    enable: true\n    apple:\n      team_id: TEAM\n      key_id: KEY\n"
+		}, "secrets.oauth_apple_signin_key_p8"},
+		{"gmail without key or versions", func(d map[string]any) {
+			delete(d, "secret_versions")
+			child(d, "services")["mailbox"] = "gmail:\n  mailbox: crew@example.com\n"
+		}, "secrets.mailbox_gmail_service_account_json"},
 		{"apple without its version", func(d map[string]any) {
 			child(d, "services")["oauth"] = "providers:\n  - name: apple\n    enable: true\n    apple:\n      team_id: TEAM\n      key_id: KEY\n"
 		}, "secret_versions.oauth_apple_signin_key_p8"},
@@ -563,10 +577,12 @@ func TestValidateUniConfigRefusesAnUnpinnedImage(t *testing.T) {
 	}
 }
 
+// Local images are the uni-config's own setting, operator.local_images, and
+// need digests like any other.
 func TestValidateUniConfigRefusesUnpinnedLocalImages(t *testing.T) {
-	t.Setenv("SCHEMATIC_LOCAL_IMAGES", "localhost:5000")
 	data := editUniConfig(t, func(d map[string]any) {
 		op := child(d, "operator")
+		op["local_images"] = "localhost:5000"
 
 		for _, k := range []string{"image_digests", "imageDigests"} {
 			if digests, ok := op[k].(map[string]any); ok {
@@ -577,6 +593,37 @@ func TestValidateUniConfigRefusesUnpinnedLocalImages(t *testing.T) {
 	err := ValidateUniConfig(data)
 	if err == nil || !strings.Contains(err.Error(), "pinned by digest") || !strings.Contains(err.Error(), "localhost:5000/schematic/kernel:local") {
 		t.Fatalf("ValidateUniConfig error = %v, want local images refused without digests", err)
+	}
+}
+
+// SCHEMATIC_LOCAL_IMAGES in the environment selects nothing: the same
+// uni-config names the same images wherever it is validated, here the
+// released kernel image its document leaves unpinned.
+func TestValidateUniConfigIgnoresAmbientLocalImages(t *testing.T) {
+	data := editUniConfig(t, func(d map[string]any) {
+		op := child(d, "operator")
+		for _, k := range []string{"image_digests", "imageDigests"} {
+			if digests, ok := op[k].(map[string]any); ok {
+				delete(digests, "kernel")
+			}
+		}
+	})
+	errText := func() string {
+		err := ValidateUniConfig(data)
+		if err == nil {
+			t.Fatal("ValidateUniConfig = nil, want kernel's image refused as not pinned by digest")
+		}
+		return err.Error()
+	}
+	t.Setenv("SCHEMATIC_LOCAL_IMAGES", "")
+	without := errText()
+	t.Setenv("SCHEMATIC_LOCAL_IMAGES", "localhost:5000")
+	with := errText()
+	if with != without {
+		t.Errorf("ValidateUniConfig with SCHEMATIC_LOCAL_IMAGES set = %q, want what it says without it: %q", with, without)
+	}
+	if !strings.Contains(with, "ghcr.io/tacplus-dev/kernel:") || strings.Contains(with, "localhost:5000") {
+		t.Errorf("ValidateUniConfig error = %q, want the released kernel image named, not the environment's registry", with)
 	}
 }
 
@@ -704,7 +751,8 @@ func TestWatchFileReportsAChange(t *testing.T) {
 	writeTestFile(t, p, "one")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changed := watchFile(ctx, p, []byte("one"), 10*time.Millisecond)
+	core, entries := observer.New(zap.WarnLevel)
+	changed := watchFile(ctx, p, []byte("one"), 10*time.Millisecond, zap.New(core), true)
 
 	select {
 	case <-changed:
@@ -719,21 +767,55 @@ func TestWatchFileReportsAChange(t *testing.T) {
 		t.Fatal("watchFile reported a missing file as changed")
 	case <-time.After(100 * time.Millisecond):
 	}
-	writeTestFile(t, p, "two")
+	writeTestFile(t, p+".next", string(unpinnedUniConfig(t)))
+	if err := os.Rename(p+".next", p); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for entries.Len() == 0 {
+		select {
+		case <-changed:
+			t.Fatal("watchFile reported a document that fails full validation")
+		case <-deadline:
+			t.Fatal("watchFile did not report invalid input")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	// Project a complete file atomically, as Kubernetes does.
+	writeTestFile(t, p+".next", string(editUniConfig(t, func(map[string]any) {})))
+	if err := os.Rename(p+".next", p); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-changed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("watchFile did not report the change")
+	}
+	if entries.Len() != 1 {
+		t.Errorf("expected one warning for a rejected document, got %d", entries.Len())
+	}
+}
+
+func TestWatchFileLocalAcceptsUnpinnedConfig(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "uni-config")
+	writeTestFile(t, p, string(unpinnedUniConfig(t)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changed := watchFile(ctx, p, []byte("loaded"), 10*time.Millisecond, zap.NewNop(), false)
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("local watcher rejected a document accepted by local startup")
 	}
 }
 
 // A refresh between loading the document and starting the watcher must restart.
 func TestWatchFileDetectsChangeBeforeWatchStarts(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "uni-config")
-	writeTestFile(t, p, "new")
+	writeTestFile(t, p, string(editUniConfig(t, func(map[string]any) {})))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	changed := watchFile(ctx, p, []byte("loaded"), 10*time.Millisecond)
+	changed := watchFile(ctx, p, []byte("loaded"), 10*time.Millisecond, zap.NewNop(), true)
 	select {
 	case <-changed:
 	case <-time.After(5 * time.Second):
@@ -821,6 +903,131 @@ func TestUniConfigFlagExpandsIntoTheConfigDir(t *testing.T) {
 	}
 }
 
+// unpinnedUniConfig is a document that parses but does not validate: kernel's
+// image is not pinned by digest. It is in GENERATE_ONLY mode, so a run that
+// gets past expansion writes charts and never looks for a cluster.
+func unpinnedUniConfig(t *testing.T) []byte {
+	t.Helper()
+	data := editUniConfig(t, func(d map[string]any) {
+		op := child(d, "operator")
+		op["mode"] = "GENERATE_ONLY"
+		for _, k := range []string{"image_digests", "imageDigests"} {
+			if digests, ok := op[k].(map[string]any); ok {
+				delete(digests, "kernel")
+			}
+		}
+	})
+	if _, err := ParseUniConfig(data); err != nil {
+		t.Fatalf("the fixture must parse to tell validation from parsing: %v", err)
+	}
+	if err := ValidateUniConfig(data); err == nil || !strings.Contains(err.Error(), "pinned by digest") {
+		t.Fatalf("the fixture must fail validation on its unpinned image: %v", err)
+	}
+	return data
+}
+
+// The operator itself (no subcommand) starting in a pod runs from its mounted
+// document only if the deployment it defines builds, checked before anything
+// is expanded, as on the Secret path. A subcommand, and the operator run
+// outside a pod, only parse the same document.
+func TestUniConfigFlagValidatesTheOperatorsOwnDocument(t *testing.T) {
+	prevDir, prevSource, prevLoaded := configDir, uniConfigSource, loadedUniConfig
+	t.Cleanup(func() { configDir, uniConfigSource, loadedUniConfig = prevDir, prevSource, prevLoaded })
+
+	src := filepath.Join(t.TempDir(), "uni-config")
+	writeTestFile(t, src, string(unpinnedUniConfig(t)))
+	work := filepath.Join(t.TempDir(), "work")
+	configDir, uniConfigSource = work, src
+
+	t.Setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "1")
+	err := expandUniConfigFlag(rootCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "pinned by digest") {
+		t.Fatalf("the operator's own run in a pod accepted a document that does not validate: %v", err)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Errorf("the document was expanded before it was validated (stat: %v)", err)
+	}
+
+	if err := expandUniConfigFlag(generateCmd, nil); err != nil {
+		t.Fatalf("a subcommand must only parse the document: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, OperatorSettingsFile)); err != nil {
+		t.Errorf("the subcommand did not expand the document: %v", err)
+	}
+
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	configDir = filepath.Join(t.TempDir(), "work")
+	if err := expandUniConfigFlag(rootCmd, nil); err != nil {
+		t.Fatalf("the operator run outside a pod must only parse the document: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, OperatorSettingsFile)); err != nil {
+		t.Errorf("the local run did not expand the document: %v", err)
+	}
+}
+
+// The same gate through the command line, in a fresh process: the bare
+// operator in a pod refuses a document that does not validate before it
+// expands anything, and the bare operator outside a pod expands it.
+func TestUniConfigCLIValidatesOnlyInClusterStartup(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "uni-config")
+	writeTestFile(t, src, string(unpinnedUniConfig(t)))
+	run := func(work string, env ...string) ([]byte, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestUniConfigCLIProcess$", "--", "--uni-config", src, "--dir", work)
+		// GENERATE_ONLY writes its charts under the working directory.
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(append(os.Environ(), "OPERATOR_TEST_UNICONFIG_CLI=1", "POD_NAMESPACE="), env...)
+		return cmd.CombinedOutput()
+	}
+
+	work := filepath.Join(t.TempDir(), "work")
+	out, err := run(work, "KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=1")
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !bytes.Contains(out, []byte("pinned by digest")) {
+		t.Errorf("in a pod, the operator should exit 1 naming the unpinned image: %v", err)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Errorf("in a pod, the document was expanded before it was validated (stat: %v)", err)
+	}
+
+	work = filepath.Join(t.TempDir(), "work")
+	out, _ = run(work, "KUBERNETES_SERVICE_HOST=", "KUBERNETES_SERVICE_PORT=")
+	if bytes.Contains(out, []byte("pinned by digest")) {
+		t.Error("outside a pod, the operator applied the full validation to its document")
+	}
+	if _, err := os.Stat(filepath.Join(work, OperatorSettingsFile)); err != nil {
+		t.Errorf("outside a pod, the operator did not expand the document: %v", err)
+	}
+}
+
+// The chart's --dir is a child of an emptyDir whose root the operator does not
+// own: expansion creates the child private and leaves the parent as it found it.
+func TestExpandUniConfigCreatesAChildOfAVolumeRoot(t *testing.T) {
+	uc, err := AssembleUniConfig(uniConfigFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0777); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "uni-config")
+	// Twice: a restarted container finds the child its last start made.
+	for range 2 {
+		if err := ExpandUniConfig(uc, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, want := range map[string]os.FileMode{root: 0777, dir: 0700} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode %04o, want %04o", filepath.Base(p), got, want)
+		}
+	}
+}
+
 // Run the actual command entry point in a fresh process so both standard
 // streams (including Cobra diagnostics) and flag defaults match the CLI.
 func TestUniConfigCLIProcess(t *testing.T) {
@@ -838,6 +1045,84 @@ func runUniConfigCLI(t *testing.T, args ...string) ([]byte, error) {
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestUniConfigCLIProcess$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), "OPERATOR_TEST_UNICONFIG_CLI=1")
 	return cmd.CombinedOutput()
+}
+
+func TestUniConfigApplyDryRunFromStdin(t *testing.T) {
+	dir := uniConfigFixture(t)
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal("could not load the synthetic config")
+	}
+	// Supply gateway TLS in the document so each render uses the same keys.
+	if _, err := EnsureGatewayExternalTLS(cfg, cfg.GetFqdn()); err != nil {
+		t.Fatal("could not prepare synthetic gateway TLS")
+	}
+	if err := SaveCrypto(dir, cfg); err != nil {
+		t.Fatal("could not save synthetic crypto")
+	}
+	uc, err := AssembleUniConfig(dir)
+	if err != nil {
+		t.Fatal("could not assemble the synthetic document")
+	}
+	doc, err := protoOperatorV1.UniConfigToYAML(uc)
+	if err != nil {
+		t.Fatal("could not serialize the synthetic document")
+	}
+	src := filepath.Join(t.TempDir(), "input.yaml")
+	if err := os.WriteFile(src, doc, 0o600); err != nil {
+		t.Fatal("could not write the synthetic document")
+	}
+
+	ambient := t.TempDir()
+	writeTestFile(t, filepath.Join(ambient, OperatorSettingsFile), "namespace: ambient-only\n")
+	t.Setenv("SCHEMATIC_OPERATOR_DIR", ambient)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	// Give the subprocess no usable kubeconfig or in-cluster endpoint.
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	writeTestFile(t, kubeconfig, "invalid kubeconfig\n")
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "")
+
+	render := func(t *testing.T, source string, stdin []byte) []byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestUniConfigCLIProcess$", "--",
+			"--uni-config", source, "apply", "--dry-run")
+		cmd.Env = append(os.Environ(), "OPERATOR_TEST_UNICONFIG_CLI=1")
+		cmd.Stdin = bytes.NewReader(stdin)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+			t.Error("temporary expansion directory is not empty after apply")
+		}
+		// The manifest contains synthetic Secret objects. Keep both streams
+		// out of failures, including diagnostics from a failed child process.
+		if stderr.Len() != 0 {
+			t.Error("apply --dry-run wrote diagnostics to stderr")
+		}
+		if err != nil {
+			t.Fatal("apply --dry-run failed")
+		}
+		if !bytes.Contains(out, []byte("kind: StatefulSet\n")) ||
+			!bytes.Contains(out, []byte("ghcr.io/tacplus-dev/kernel@sha256:"+strings.Repeat("ab", 32))) {
+			t.Error("dry-run manifest is missing the document's pinned kernel workload")
+		}
+		if bytes.Contains(out, []byte("ambient-only")) {
+			t.Error("dry-run manifest includes the ambient config namespace")
+		}
+		return out
+	}
+
+	file := render(t, src, nil)
+	t.Run("stdin", func(t *testing.T) {
+		if stdin := render(t, "-", doc); !bytes.Equal(file, stdin) {
+			t.Error("apply --dry-run rendered different manifests from file and stdin")
+		}
+	})
 }
 
 func TestUniConfigTempDirRemovedWhenExecuteReturns(t *testing.T) {
@@ -939,6 +1224,169 @@ func TestUniConfigPublicOutputsRefuseSecrets(t *testing.T) {
 	}
 }
 
+// expandedTree reads everything under dir by its slash-separated relative
+// path: a file's bytes, and a directory as its path with a trailing slash.
+func expandedTree(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	tree := map[string][]byte{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == dir {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			tree[rel+"/"] = nil
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		tree[rel] = data
+		return nil
+	})
+	if err != nil {
+		t.Fatal("reading the expansion failed (error withheld: it names a generated path)")
+	}
+	return tree
+}
+
+// One uni-config is one deployment: expanded twice, each time into a fresh
+// directory, it gives the same relative paths holding the same bytes, the
+// secret files included. A failure names a step, a count or a path this test
+// spells out itself: never a file's content, a generated path or a raw error,
+// any of which could carry a secret value.
+func TestExpandUniConfigIsReproducible(t *testing.T) {
+	uc, err := AssembleUniConfig(uniConfigFixture(t))
+	if err != nil {
+		t.Fatal("AssembleUniConfig failed (error withheld: it may carry a secret)")
+	}
+	uc.Secrets.OauthAppleSigninKeyP8 = testAppleKey
+	uc.SecretVersions["oauth_apple_signin_key_p8"] = testVersion("fleet-apple", 1)
+
+	var trees [2]map[string][]byte
+	for i := range trees {
+		dir := filepath.Join(t.TempDir(), "work")
+		if err := ExpandUniConfig(uc, dir); err != nil {
+			t.Fatalf("ExpandUniConfig failed on expansion %d (error withheld: it may carry a secret)", i+1)
+		}
+		trees[i] = expandedTree(t, dir)
+	}
+	first, second := trees[0], trees[1]
+
+	// The comparison must cover the whole deployment, the secret included.
+	// These are the only paths a failure may name: the test spells them out.
+	expected := []string{
+		OperatorSettingsFile, OperatorCryptoFile, OperatorImagesFile, SecretVersionsFile, ServiceSecretsFile,
+		"services/gateway.yaml", "services/kernel.yaml", "services/llmproxy.yaml", "services/opa/idp/claims.rego",
+	}
+	for _, rel := range expected {
+		if _, ok := first[rel]; !ok {
+			t.Errorf("the expansion has no %s", rel)
+		}
+	}
+	if !bytes.Contains(first[ServiceSecretsFile], []byte(testAppleKey)) {
+		t.Errorf("%s does not hold the synthetic secret", ServiceSecretsFile)
+	}
+
+	onlyFirst, onlySecond := 0, 0
+	for rel := range first {
+		if _, ok := second[rel]; !ok {
+			onlyFirst++
+		}
+	}
+	for rel := range second {
+		if _, ok := first[rel]; !ok {
+			onlySecond++
+		}
+	}
+	if onlyFirst+onlySecond > 0 {
+		t.Fatalf("the two expansions hold different paths: %d and %d in all, %d only in the first, %d only in the second (paths withheld)",
+			len(first), len(second), onlyFirst, onlySecond)
+	}
+	differing := 0
+	for rel := range first {
+		if bytes.Equal(first[rel], second[rel]) {
+			continue
+		}
+		if slices.Contains(expected, rel) {
+			t.Errorf("%s differs between the two expansions (%d and %d bytes)", rel, len(first[rel]), len(second[rel]))
+		} else {
+			differing++
+		}
+	}
+	if differing > 0 {
+		t.Errorf("%d other paths differ between the two expansions (paths withheld)", differing)
+	}
+}
+
+func TestExpandUniConfigRestartMatchesFreshExpansion(t *testing.T) {
+	const priorRegistry = "registry.example.invalid:5000"
+	const secretName = "oauth_apple_signin_key_p8"
+	target, err := AssembleUniConfig(uniConfigFixture(t))
+	if err != nil {
+		t.Fatal("assembling the target uni-config failed")
+	}
+	target.Secrets.OauthAppleSigninKeyP8 = testAppleKey
+	targetVersion := testVersion("fleet-apple", 2)
+	target.SecretVersions[secretName] = targetVersion
+
+	prior := proto.Clone(target).(*protoOperatorV1.UniConfig)
+	op, err := UniConfigOperator(prior)
+	if err != nil {
+		t.Fatal("reading the prior operator config failed")
+	}
+	op.LocalImages = priorRegistry
+	settings, err := protoOperator.ConfigToYAML(op)
+	if err != nil {
+		t.Fatal("serializing the prior operator config failed")
+	}
+	prior.Operator = string(settings)
+	priorKey := newTestAppleKey()
+	priorVersion := testVersion("fleet-apple", 1)
+	prior.Secrets.OauthAppleSigninKeyP8 = priorKey
+	prior.SecretVersions[secretName] = priorVersion
+
+	restartedDir := filepath.Join(t.TempDir(), "work")
+	if err := ExpandUniConfig(prior, restartedDir); err != nil {
+		t.Fatal("expanding the prior document failed")
+	}
+	before := expandedTree(t, restartedDir)
+	if !bytes.Contains(before[OperatorSettingsFile], []byte(priorRegistry)) ||
+		!bytes.Contains(before[ServiceSecretsFile], []byte(priorKey)) ||
+		!bytes.Contains(before[SecretVersionsFile], []byte(priorVersion)) {
+		t.Fatal("the prior expansion is missing its registry override, synthetic secret, or secret version")
+	}
+
+	if err := ExpandUniConfig(target, restartedDir); err != nil {
+		t.Fatal("expanding the target document on restart failed")
+	}
+	freshDir := filepath.Join(t.TempDir(), "work")
+	if err := ExpandUniConfig(target, freshDir); err != nil {
+		t.Fatal("expanding the target document into a fresh directory failed")
+	}
+	restarted := expandedTree(t, restartedDir)
+	fresh := expandedTree(t, freshDir)
+	if !maps.EqualFunc(restarted, fresh, bytes.Equal) {
+		t.Error("the restarted and fresh expansions differ in paths or file contents")
+	}
+	if bytes.Contains(restarted[OperatorSettingsFile], []byte(priorRegistry)) {
+		t.Error("the prior registry override survived restart")
+	}
+	if !bytes.Contains(restarted[ServiceSecretsFile], []byte(testAppleKey)) ||
+		bytes.Contains(restarted[ServiceSecretsFile], []byte(priorKey)) {
+		t.Error("the synthetic secret did not rotate on restart")
+	}
+	if !bytes.Contains(restarted[SecretVersionsFile], []byte(targetVersion)) ||
+		bytes.Contains(restarted[SecretVersionsFile], []byte(priorVersion)) {
+		t.Error("the synthetic secret version did not rotate on restart")
+	}
+}
+
 func TestExpandUniConfigPrivateModes(t *testing.T) {
 	uc, err := AssembleUniConfig(uniConfigFixture(t))
 	if err != nil {
@@ -977,5 +1425,69 @@ func TestExpandUniConfigPrivateModes(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPipelineAssembledConfig(t *testing.T) {
+	withoutVersions := func(d map[string]any) {
+		delete(d, "secret_versions")
+		delete(d, "secretVersions")
+	}
+	data := editUniConfig(t, withoutVersions)
+	uc, err := ParseUniConfig(data)
+	if err != nil {
+		t.Fatalf("complete pipeline config without source metadata: %v", err)
+	}
+	record, err := RecordUniConfig(uc)
+	if err != nil || record.GetSecrets() != nil {
+		t.Fatal("record must omit secret values")
+	}
+	incomplete := editUniConfig(t, func(d map[string]any) {
+		withoutVersions(d)
+		delete(d, "secrets")
+	})
+	if _, err := ParseUniConfig(incomplete); err == nil || !strings.Contains(err.Error(), "secrets.crypto") {
+		t.Fatal("missing required crypto must fail")
+	}
+}
+
+func TestWatchFileLocalRejectsInvalidMemory(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "uni-config")
+	doc := editUniConfig(t, func(d map[string]any) {
+		child(d, "operator")["runtime_memory"] = map[string]any{"kernel_heap_mib": 1024}
+	})
+	writeTestFile(t, p, string(doc))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core, entries := observer.New(zap.WarnLevel)
+	changed := watchFile(ctx, p, []byte("loaded"), 10*time.Millisecond, zap.New(core), false)
+	deadline := time.After(3 * time.Second)
+	for entries.Len() == 0 {
+		select {
+		case <-changed:
+			t.Fatal("local watcher accepted a budget that startup rejects")
+		case <-deadline:
+			t.Fatal("no diagnostic for invalid budget")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestRuntimeMemoryValidation(t *testing.T) {
+	valid := editUniConfig(t, func(d map[string]any) {
+		child(d, "operator")["runtime_memory"] = map[string]any{"kernel_heap_mib": 512, "java_initial_mib": 128}
+	})
+	if err := ValidateUniConfig(valid); err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []map[string]any{
+		{"kernel_heap_mib": 1024}, {"eventbus_heap_mib": 2048}, {"stratum_heap_mib": 2048},
+		{"redo_limit_mib": 512}, {"blobstore_limit_mib": 512},
+		{"kernel_heap_mib": 128, "java_initial_mib": 256},
+	} {
+		doc := editUniConfig(t, func(d map[string]any) { child(d, "operator")["runtime_memory"] = budget })
+		if err := ValidateUniConfig(doc); err == nil || !strings.Contains(err.Error(), "runtime_memory.") {
+			t.Errorf("expected budget validation failure for %v, got %v", budget, err)
+		}
 	}
 }

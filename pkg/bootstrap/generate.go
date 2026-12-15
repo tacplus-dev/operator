@@ -16,8 +16,11 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"github.com/tacplus-dev/operator/pkg/deployment"
 	"github.com/tacplus-dev/operator/pkg/helm"
+	"github.com/tacplus-dev/operator/pkg/reconciler"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
@@ -103,8 +106,12 @@ func runGenerateCmd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("reading pinned-tenant services from registry: %w", err)
 	}
+	inputs, err := expandedServiceSecrets(dir, cfg)
+	if err != nil {
+		return err
+	}
 	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant).WithKernelConfig(dc.Kernel)
-	charts, err := g.Generate(cfg, 0, false)
+	charts, err := g.WithServiceSecrets(inputs).Generate(cfg, 0, false)
 	if err != nil {
 		return err
 	}
@@ -151,6 +158,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 	var cfg *protoOperator.Config
 	var svcValues map[string]interface{}
 	var kernel *protoKernel.Config
+	var inputs helm.ServiceSecrets
 
 	if applyBundleFile != "" {
 		b, err := LoadBundle(applyBundleFile)
@@ -189,6 +197,10 @@ func runApply(cmd *cobra.Command, args []string) error {
 		}
 		svcValues = ServiceConfigValues(dc)
 		kernel = dc.Kernel
+		inputs, err = expandedServiceSecrets(dir, cfg)
+		if err != nil {
+			return err
+		}
 	}
 
 	if applyGateways > 0 {
@@ -209,7 +221,7 @@ func runApply(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("reading pinned-tenant services from registry: %w", err)
 	}
 	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant).WithKernelConfig(kernel)
-	charts, err := g.Generate(cfg, 0, false)
+	charts, err := g.WithServiceSecrets(inputs).Generate(cfg, 0, false)
 	if err != nil {
 		return err
 	}
@@ -277,6 +289,16 @@ func runApply(cmd *cobra.Command, args []string) error {
 	histAction := action.NewHistory(actionCfg)
 	histAction.Max = 1
 	_, histErr := histAction.Run("schematic")
+
+	if len(inputs) > 0 && (histErr == nil || histErr == helmdriver.ErrReleaseNotFound) {
+		c, err := client.New(restCfg, client.Options{})
+		if err != nil {
+			return fmt.Errorf("creating service Secret client: %w", err)
+		}
+		if err := reconciler.SyncServiceSecrets(cmd.Context(), c, c, ns, inputs, histErr == helmdriver.ErrReleaseNotFound && cfg.GetDeployment() == ""); err != nil {
+			return err
+		}
+	}
 
 	switch {
 	case histErr == helmdriver.ErrReleaseNotFound:

@@ -1931,19 +1931,14 @@ func TestBlobstoreRendersAMirroredStatefulSetPair(t *testing.T) {
 		}
 	}
 	// The peer list names both pods at their stable per-pod DNS, this pod's own
-	// included: the service picks itself out by hostname.
-	if !strings.Contains(ss, "BLOBSTORE_PEERS") {
-		t.Errorf("the StatefulSet does not carry BLOBSTORE_PEERS; neither pod would find the other:\n%s", ss)
+	// included: the service picks itself out by hostname. It is blobstore's
+	// Config.peers (BlobstorePeers, blobstore#10), not env (#17).
+	if strings.Contains(ss, "BLOBSTORE_PEERS") {
+		t.Errorf("the StatefulSet carries BLOBSTORE_PEERS; peers are blobstore's Config.peers:\n%s", ss)
 	}
-	for _, want := range []string{"blobstore-0.blobstore.schematic.svc.cluster.local:8081", "blobstore-1.blobstore.schematic.svc.cluster.local:8081"} {
-		if !strings.Contains(ss, want) {
-			t.Errorf("BLOBSTORE_PEERS does not name %s:\n%s", want, ss)
-		}
-	}
-	// And NOT the blobstore0 form a Deployment would use — that name resolves to
-	// nothing for a StatefulSet.
-	if strings.Contains(ss, "blobstore0.blobstore") {
-		t.Errorf("BLOBSTORE_PEERS uses the Deployment pod-name form, which never resolves:\n%s", ss)
+	peers := BlobstorePeers("schematic", 2)
+	if want := []string{"blobstore-0.blobstore.schematic.svc.cluster.local:8081", "blobstore-1.blobstore.schematic.svc.cluster.local:8081"}; strings.Join(peers, ",") != strings.Join(want, ",") {
+		t.Errorf("BlobstorePeers = %v, want %v", peers, want)
 	}
 
 	headless := chartFile(t, charts, "templates/blobstore/service-headless.yaml")
@@ -2009,7 +2004,6 @@ func TestBlobstoreRendersNothingWhenDisabled(t *testing.T) {
 // A digest in image_digests pins that image to <repository>@<digest> in place
 // of its tag; images with no entry keep the tag they had.
 func TestImageDigestReplacesTagForPinnedImageOnly(t *testing.T) {
-	t.Setenv("SCHEMATIC_LOCAL_IMAGES", "localhost:5001")
 	digest := "sha256:" + strings.Repeat("ab", 32)
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
@@ -2018,6 +2012,7 @@ func TestImageDigestReplacesTagForPinnedImageOnly(t *testing.T) {
 			OpaNodes:    1,
 		},
 		ImageDigests: map[string]string{"kernel": digest},
+		LocalImages:  "localhost:5001",
 	})
 
 	values := chartFile(t, charts, "values.yaml")
@@ -2035,12 +2030,12 @@ func TestImageDigestReplacesTagForPinnedImageOnly(t *testing.T) {
 // digests pinned, the second build must change the pod template so the
 // rollout happens on its own instead of by `rollout restart`.
 func TestNewImageDigestChangesRenderedPodTemplate(t *testing.T) {
-	t.Setenv("SCHEMATIC_LOCAL_IMAGES", "us-central1-docker.pkg.dev/proj/fleet")
 	kernelTemplate := func(digest string) string {
 		cfg := &protoOperator.Config{
 			Namespace:    "schematic",
 			Topology:     &protoOperator.Topology{KernelNodes: 1},
 			ImageDigests: map[string]string{"kernel": digest},
+			LocalImages:  "us-central1-docker.pkg.dev/proj/fleet",
 		}
 		var st appsv1.StatefulSet
 		decodeManifest(t, renderedManifests(t, generateTestChart(t, cfg)), "StatefulSet/kernel", &st)

@@ -327,6 +327,15 @@ func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
 			t.Errorf("%s: its bootstrap is not a YAML mapping (%v):\n%s", id, err, p.bootstrap)
 			continue
 		}
+		if p.workload == "blobstore" {
+			if _, set := p.env["BLOBSTORE_PEERS"]; set {
+				t.Errorf("%s: peer topology is still provided through the environment", id)
+			}
+			peers, _ := fields["peers"].([]any)
+			if len(peers) != 2 || peers[0] != "blobstore-0.blobstore.tac-prod.svc.cluster.local:8081" || peers[1] != "blobstore-1.blobstore.tac-prod.svc.cluster.local:8081" {
+				t.Errorf("%s: missing typed peer addresses in bootstrap", id)
+			}
+		}
 		if got := fields["advertise_host"]; got != want {
 			t.Errorf("%s: bootstrap advertise_host = %v, want %q", id, got, want)
 		}

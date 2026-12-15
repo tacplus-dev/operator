@@ -20,10 +20,8 @@ import (
 var podEnvSources = map[string]string{
 	"WEB_ROOT": "operator.web_root: the dev render's gateway serves the webapp from that host directory",
 
-	"BOOTSTRAP_CONFIG": "not yet: opa's main.go reads its policies from that file; every other image reads the fixed /etc/tacplus/bootstrap.yaml (tacplus#262)",
-	"JDK_JAVA_OPTIONS": "not yet: the JVM's heap; #17 step 9 makes it a typed memory budget in the uni-config",
-	"GOMEMLIMIT":       "not yet: the Go runtime's soft limit; #17 step 9 makes it a typed memory budget in the uni-config",
-	"BLOBSTORE_PEERS":  "not yet: no blobstore release reads it (Config.peers since blobstore#10, which the operator does not render yet); goes when the operator renders Config.peers",
+	"JDK_JAVA_OPTIONS": "operator.runtime_memory: initial and maximum JVM heaps",
+	"GOMEMLIMIT":       "operator.runtime_memory: Go runtime soft limit",
 }
 
 // seaTrialsConfig is fleet-seatrials' deploy/bootstrap/operator.yaml in shape:
@@ -49,6 +47,7 @@ func seaTrialsConfig() *protoOperator.Config {
 func everythingConfig() *protoOperator.Config {
 	everything := deploymentConfig("prod")
 	everything.Dev = true
+	everything.RuntimeMemory = &protoOperator.RuntimeMemory{KernelHeapMib: 512, RedoLimitMib: 400}
 	everything.WebRoot = "/src/web"
 	everything.OptionalServices = &protoOperator.OptionalServices{Oauth: true, Blobstore: true, Echo: true, Messaging: true, Mailbox: true}
 	everything.Topology.EchoNodes, everything.Topology.MessagingNodes, everything.Topology.MailboxNodes = 1, 1, 1
@@ -109,4 +108,34 @@ func TestEveryPodEnvVarTracesToTheUniConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRuntimeMemory(t *testing.T) {
+	cfg := seaTrialsConfig()
+	check := func(want map[string]string) {
+		t.Helper()
+		charts, err := New("test", "1.2", nil, map[string]bool{"tenantecho": true}, nil).Generate(cfg, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pod := range renderedPods(t, renderedObjects(t, charts)) {
+			for _, ctr := range pod.Spec.Containers {
+				for _, e := range ctr.Env {
+					if e.Name != "GOMEMLIMIT" && e.Name != "JDK_JAVA_OPTIONS" {
+						continue
+					}
+					if want[ctr.Name] != e.Name+"="+e.Value {
+						t.Errorf("unexpected memory setting on %s: %s=%s", ctr.Name, e.Name, e.Value)
+					}
+					delete(want, ctr.Name)
+				}
+			}
+		}
+		if len(want) > 0 {
+			t.Errorf("missing settings %v", want)
+		}
+	}
+	check(nil)
+	cfg.RuntimeMemory = &protoOperator.RuntimeMemory{JavaInitialMib: 96, KernelHeapMib: 384, RedoLimitMib: 320}
+	check(map[string]string{"kernel": "JDK_JAVA_OPTIONS=-Xmx384m -Xms96m -XX:+UseContainerSupport", "redo": "GOMEMLIMIT=320MiB"})
 }

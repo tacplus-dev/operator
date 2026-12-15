@@ -177,13 +177,12 @@ func TestInvalidDeploymentFailsGeneration(t *testing.T) {
 	}
 }
 
-// Peer lists a pod reads from env name full service names: a tenant namespace
-// resolves a short name in its own namespace, never in tac-<deployment>.
+// Peer lists a pod reads from its config name full service names: a tenant
+// namespace resolves a short name in its own namespace, never in
+// tac-<deployment>.
 func TestPeerListsUseFullServiceNames(t *testing.T) {
-	charts := generateDeployment(t, deploymentConfig("prod"))
-	blob := chartFile(t, charts, "templates/blobstore/statefulset.yaml")
-	if !strings.Contains(blob, "blobstore-0.blobstore.tac-prod.svc.cluster.local:8081") {
-		t.Errorf("BLOBSTORE_PEERS does not name full service names:\n%s", blob)
+	if got := BlobstorePeers("tac-prod", 2); len(got) != 2 || got[0] != "blobstore-0.blobstore.tac-prod.svc.cluster.local:8081" {
+		t.Errorf("BlobstorePeers does not name full service names: %v", got)
 	}
 	// A tenant's Stratum seeds are state, not env, and name full names too.
 	if got := StratumSeedMembers(deploymentConfig("prod"), "acme"); len(got) != 1 || got[0] != "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001" {

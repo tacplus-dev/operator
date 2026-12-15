@@ -3,9 +3,11 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -40,13 +42,14 @@ func runOperator(cmd *cobra.Command, args []string) error {
 	defer log.Sync() //nolint:errcheck
 
 	dir := resolveConfigDir()
-	operatorNS := os.Getenv("POD_NAMESPACE")
+	var operatorNS string
+	if uniConfigSource == "" {
+		operatorNS = os.Getenv("POD_NAMESPACE")
+	}
 	var get secretGetter
 	var secretData []byte
-	// In its own chart's pod (POD_NAMESPACE set, in a cluster) and without
-	// --uni-config, the operator runs from the namespace's uni-config Secret
-	// when it exists, and from the chart's config.* as before when it does not.
-	if uniConfigSource == "" && operatorNS != "" {
+	// Only the legacy chart supplies POD_NAMESPACE to select the API path.
+	if operatorNS != "" {
 		restCfg, err := rest.InClusterConfig()
 		if err != nil {
 			return fmt.Errorf("reading the uni-config Secret needs the in-cluster API: %w", err)
@@ -72,27 +75,30 @@ func runOperator(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if cfg.GetRuntimeMemory() == nil {
+		log.Warn("runtime_memory is absent, workloads will use runtime defaults without fleet memory tuning")
+	}
 	switch cfg.GetMode() {
 	case protoOperator.OperatorMode_GENERATE_ONLY:
-		return runGenerate(cfg, log)
+		return runGenerate(dir, cfg, log)
 
 	default: // IN_CLUSTER
-		return runInCluster(dir, cfg, log, operatorNS, get, secretData)
+		if operatorNS == "" {
+			operatorNS, err = operatorNamespace(serviceAccountNamespaceFile, inClusterStartup(cmd))
+			if err != nil {
+				return err
+			}
+		}
+		return runInCluster(dir, cfg, log, operatorNS, get, secretData, inClusterStartup(cmd))
 	}
 }
 
-func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operatorNS string, get secretGetter, secretData []byte) error {
+func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operatorNS string, get secretGetter, secretData []byte, inPod bool) error {
 	log.Info("starting in-cluster operator", zap.String("config_dir", dir))
 
 	restCfg, err := ctrlcfg.GetConfig()
 	if err != nil {
 		return fmt.Errorf("getting kubeconfig: %w", err)
-	}
-
-	// Determine the operator's own namespace for reading secrets (e.g. gitlab-registry).
-	// Standard Kubernetes pattern: inject via POD_NAMESPACE env var in the Deployment spec.
-	if operatorNS == "" {
-		operatorNS = "schematic-operator"
 	}
 
 	// tac-<deployment> in deployment mode, where the operator itself runs too.
@@ -145,6 +151,11 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operat
 	}
 	rec := reconciler.New(cfg, provider, checker, mgr, log, operatorNS, CurrentSeries(), CurrentMajorMinor(), tenantOwned, pinnedTenant)
 
+	rec.ServiceSecrets, err = expandedServiceSecrets(dir, cfg)
+	if err != nil {
+		return err
+	}
+
 	// Register as a managed runnable so the manager starts it AFTER the k8s
 	// cache is ready. This prevents the "cache is not started" error when
 	// Resolve() tries to read the gitlab-registry secret on startup.
@@ -158,7 +169,7 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operat
 	if secretData != nil {
 		changed = watchUniConfigSecret(ctx, get, operatorNS, secretData, 30*time.Second)
 	} else if uniConfigSource != "" && uniConfigSource != "-" {
-		changed = watchFile(ctx, uniConfigSource, loadedUniConfig, 30*time.Second)
+		changed = watchFile(ctx, uniConfigSource, loadedUniConfig, 30*time.Second, log, inPod)
 	}
 	if changed != nil {
 		go func() {
@@ -175,18 +186,28 @@ func runInCluster(dir string, cfg *protoOperator.Config, log *zap.Logger, operat
 	return mgr.Start(ctx)
 }
 
-// watchFile signals the first readable version different from the one loaded.
-func watchFile(ctx context.Context, p string, loaded []byte, interval time.Duration) <-chan struct{} {
+// watchFile signals only a changed document that passes the startup checks.
+func watchFile(ctx context.Context, p string, loaded []byte, interval time.Duration, log *zap.Logger, inPod bool) <-chan struct{} {
 	changed := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		var lastRejected [sha256.Size]byte
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				if data, err := os.ReadFile(p); err == nil && !bytes.Equal(data, loaded) {
+					if err := validateUniConfigStartup(data, inPod); err != nil {
+						// Validation errors may quote the document. Retry next poll
+						// in case a local failure was temporary, without log spam.
+						if digest := sha256.Sum256(data); digest != lastRejected {
+							log.Warn("uni-config update failed validation, keeping the active configuration")
+							lastRejected = digest
+						}
+						continue
+					}
 					close(changed)
 					return
 				}
@@ -196,7 +217,7 @@ func watchFile(ctx context.Context, p string, loaded []byte, interval time.Durat
 	return changed
 }
 
-func runGenerate(cfg *protoOperator.Config, log *zap.Logger) error {
+func runGenerate(dir string, cfg *protoOperator.Config, log *zap.Logger) error {
 	topo := cfg.GetTopology()
 	if topo == nil || topo.GatewayNodes == 0 {
 		return fmt.Errorf("topology.gateway_nodes must be set in GENERATE_ONLY mode")
@@ -211,7 +232,11 @@ func runGenerate(cfg *protoOperator.Config, log *zap.Logger) error {
 		return fmt.Errorf("reading pinned-tenant services from registry: %w", err)
 	}
 	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant)
-	charts, err := g.Generate(cfg, 0, false)
+	inputs, err := expandedServiceSecrets(dir, cfg)
+	if err != nil {
+		return err
+	}
+	charts, err := g.WithServiceSecrets(inputs).Generate(cfg, 0, false)
 	if err != nil {
 		return err
 	}
@@ -444,4 +469,26 @@ func runInitCluster(cmd *cobra.Command, args []string) error {
 	fmt.Printf("\nEdit services/*.yaml, then run:\n")
 	fmt.Printf("  schematic-operator generate\n")
 	return nil
+}
+
+// serviceAccountNamespaceFile is where Kubernetes mounts the pod's namespace
+// with its service account token (the chart's kubernetes-api-token volume).
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// operatorNamespace reads the operator's own namespace from the service
+// account mount at p: the pod carries no POD_NAMESPACE variable (#17).
+// Preserve the historical fallback only when running outside a pod.
+func operatorNamespace(p string, inPod bool) (string, error) {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if !inPod && os.IsNotExist(err) {
+			return "schematic-operator", nil
+		}
+		return "", fmt.Errorf("reading operator namespace: %w", err)
+	}
+	ns := strings.TrimSpace(string(data))
+	if ns == "" {
+		return "", fmt.Errorf("operator namespace file %s is empty", p)
+	}
+	return ns, nil
 }

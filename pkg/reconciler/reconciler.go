@@ -126,6 +126,8 @@ type ServiceConfigProvider func(gateways int32) (*ServiceConfigs, error)
 
 // Reconciler manages the schematic Helm release inside the cluster.
 type Reconciler struct {
+	// ServiceSecrets is populated only when startup loaded a fleet UniConfig.
+	ServiceSecrets helm.ServiceSecrets
 	cfg            *protoOperator.Config
 	configProvider ServiceConfigProvider
 	checker        *upgrade.Checker
@@ -363,7 +365,7 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 	if sc != nil {
 		kernel = sc.Kernel
 	}
-	charts, err := r.generator.WithKernelConfig(kernel).Generate(chartCfg, nodeCount, nodePools)
+	charts, err := r.generator.WithKernelConfig(kernel).WithServiceSecrets(r.ServiceSecrets).Generate(chartCfg, nodeCount, nodePools)
 	if err != nil {
 		return fmt.Errorf("generating charts: %w", err)
 	}
@@ -539,6 +541,9 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 
 	switch {
 	case histErr == helmdriver.ErrReleaseNotFound:
+		if err := SyncServiceSecrets(ctx, r.apiReader, r.client, ns, r.ServiceSecrets, r.cfg.GetDeployment() == ""); err != nil {
+			return err
+		}
 		return r.helmInstall(actionCfg, ch, ns, svcValues)
 	case histErr != nil:
 		return fmt.Errorf("querying helm release history: %w", histErr)
@@ -564,6 +569,9 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 		desired, err := renderManifest(ch, ns, svcValues)
 		if err != nil {
 			return fmt.Errorf("rendering chart: %w", err)
+		}
+		if err := SyncServiceSecrets(ctx, r.apiReader, r.client, ns, r.ServiceSecrets, false); err != nil {
+			return err
 		}
 		if latest.Info.Status == helmrelease.StatusDeployed && latest.Manifest == desired {
 			r.log.Debug("helm release unchanged, skipping upgrade",

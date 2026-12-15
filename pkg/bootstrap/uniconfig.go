@@ -49,8 +49,8 @@ const (
 	UniConfigSecretKey = "uni-config"
 
 	// ServiceSecretsFile holds, in an expanded uni-config, the services' own
-	// secrets (everything under secrets but crypto). Nothing renders it yet:
-	// pods still read the <svc>-pipeline-secrets Secret as SECRETS_PATH.
+	// secrets (everything under secrets but crypto). They reach only the
+	// corresponding service Secret and never travel in Helm values.
 	ServiceSecretsFile = "service-secrets.yaml"
 	// uniConfigExpandedMarker marks a directory ExpandUniConfig wrote, the
 	// only non-empty one it replaces.
@@ -486,9 +486,11 @@ func checkOperatorSecrets(op *protoOperator.Config, at string) error {
 
 // checkUniConfig refuses a uni-config with a required part missing, secret
 // material outside secrets, a secret a configured feature needs without its
-// version (or, applied, its value), a secret version that is not immutable, or
-// a services key that cannot name a file. A record (applied false) holds no
-// secret value at all.
+// value (applied), a secret version that is not immutable, or a services key
+// that cannot name a file. secret_versions is optional: omitted or empty, no
+// version is asked for; supplied, it must be complete, naming every secret a
+// configured feature needs and every value that is set. A record (applied
+// false) holds no secret value at all.
 func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	if err := checkPublicConfig(uc); err != nil {
 		return err
@@ -570,8 +572,10 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 			required = append(required, struct{ field, why string }{"mailbox_gmail_service_account_json", "mailbox's gmail is set"})
 		}
 	}
+	// Source metadata belongs to the assembling pipeline. Preserve completeness
+	// checks for documents that include the legacy version map.
 	for _, r := range required {
-		if versions[r.field] == "" {
+		if len(versions) != 0 && versions[r.field] == "" {
 			return fmt.Errorf("uni-config: secret_versions.%s is required: %s", r.field, r.why)
 		}
 	}
@@ -593,7 +597,7 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 		}
 	}
 	for _, field := range sortedKeys(set) {
-		if versions[field] == "" {
+		if len(versions) != 0 && versions[field] == "" {
 			return fmt.Errorf("uni-config: secrets.%s has no version in secret_versions: a value no record can name is not reproducible", field)
 		}
 	}
@@ -889,6 +893,24 @@ func writeFileAll(p string, data []byte) error {
 	return writeConfigFile(p, data)
 }
 
+// Only the UniConfig path owns service Secret writes. A legacy directory
+// may contain assembly inputs, but it does not opt in to operator writes.
+func expandedServiceSecrets(dir string, cfg *protoOperator.Config) (helm.ServiceSecrets, error) {
+	if _, err := os.Stat(filepath.Join(dir, uniConfigExpandedMarker)); os.IsNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	s, err := LoadServiceSecrets(dir)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, fmt.Errorf("expanded uni-config missing %s", ServiceSecretsFile)
+	}
+	return helm.ServiceSecretsFor(cfg, s), nil
+}
+
 // LoadServiceSecrets reads the services' own Secrets messages from an expanded
 // uni-config. A directory without the file uses pipeline-owned Secrets.
 func LoadServiceSecrets(dir string) (*protoOperatorV1.Secrets, error) {
@@ -923,6 +945,11 @@ func serviceSecretsOf(s *protoOperatorV1.Secrets) *protoOperatorV1.Secrets {
 // way generate builds it, each service's config checked against that
 // service's Config, with every image it deploys pinned by digest.
 func ValidateUniConfig(data []byte) error {
+	return validateUniConfigStartup(data, true)
+}
+
+// Local startup validates the expanded operator config without requiring pinned images.
+func validateUniConfigStartup(data []byte, inPod bool) error {
 	uc, err := ParseUniConfig(data)
 	if err != nil {
 		return err
@@ -943,6 +970,9 @@ func ValidateUniConfig(data []byte) error {
 	if err := ValidateConfig(cfg); err != nil {
 		return fmt.Errorf("uni-config: operator: %w", err)
 	}
+	if !inPod {
+		return nil
+	}
 	if err := EnsureServiceDelegates(dir, cfg); err != nil {
 		return fmt.Errorf("uni-config: %w", err)
 	}
@@ -954,7 +984,7 @@ func ValidateUniConfig(data []byte) error {
 	if err != nil {
 		return err
 	}
-	charts, err := g.WithKernelConfig(dc.Kernel).Generate(cfg, 0, false)
+	charts, err := g.WithKernelConfig(dc.Kernel).WithServiceSecrets(helm.ServiceSecretsFor(cfg, uc.GetSecrets())).Generate(cfg, 0, false)
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)
 	}

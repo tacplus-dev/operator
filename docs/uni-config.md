@@ -3,34 +3,71 @@
 
 # Deployment uni-config
 
-`operatorv1.UniConfig` holds the operator YAML (including image digests), a map of service YAML by name, and OPA policy files by relative path. Its `secrets` message holds the crypto YAML and service credentials. Each value has an immutable entry in `secret_versions` of the form `projects/<project>/secrets/<name>/versions/<number>`. [Schema](../proto/services/uniconfig.proto)
+`operatorv1.UniConfig` holds the operator YAML (including image digests), a map of service YAML by name, and OPA policy files by relative path. Its `secrets` message holds the crypto YAML and service credentials. The pipeline supplies all required values and may omit `secret_versions`. If it supplies a nonempty version map, each value needs an immutable entry of the form `projects/<project>/secrets/<name>/versions/<number>`. [Schema](../proto/services/uniconfig.proto)
 
 | Command after `schematic-operator` | Result |
 | --- | --- |
 | `uni-config assemble --dir DIR` | Reads a config directory and writes the complete YAML, including secrets, to stdout. Pipe this output directly to its consumer. |
 | `validate FILE` | Checks an applied document and builds its deployment configs. |
-| `validate --record FILE` | Checks the record’s fields and required versions. A record must contain no secret values. |
-| `uni-config record FILE` | Prints the document with secret values removed and their versions retained. |
+| `validate --record FILE` | Checks the record’s fields and any supplied version metadata. A record must contain no secret values. |
+| `uni-config record FILE` | Prints the document with secret values removed and any supplied versions retained. |
 | `uni-config digest FILE` | Prints the SHA-256 of the record’s deterministic binary protobuf encoding. The applied document and its record share this digest. |
 | `uni-config show --redacted FILE` | Prints YAML with each set secret replaced by `REDACTED`. |
 
-Use `-` for `FILE` to read stdin. Assembly reads `secret-versions.yaml` alongside `operator.yaml`, `images.yaml` and `services/`. It can read secret values from `crypto.yaml` and `service-secrets.yaml`, or from job variables named by `--crypto-from-env` and repeatable `--secret-from-env FIELD=VARIABLE`.
+The record digest excludes secret values. Changing only those values while leaving version metadata absent or unchanged produces the same digest. The pipeline must track the exact inputs needed to reproduce a deployment. The operator watches the complete applied document for changes.
+
+Use `-` for `FILE` to read stdin. Assembly reads optional `secret-versions.yaml` alongside `operator.yaml`, `images.yaml` and `services/`. It can read secret values from `crypto.yaml` and `service-secrets.yaml`, or from job variables named by `--crypto-from-env` and repeatable `--secret-from-env FIELD=VARIABLE`.
 
 Validation reports unknown fields by path and marks retired fields. It requires crypto with a root CA, an Apple key for a configured Apple provider, and a Gmail service account when mailbox has a non-null top-level `gmail`. Generated validation rejects placeholders and secret values below 128 bits of estimated entropy. The public operator and service YAML may contain no non-empty `client_secret` at any depth. Operator PKI, LLM credentials and the registry token belong in `secrets.crypto`.
 
 Every deployed container image, including init containers and local images, needs a digest. The chart's own init containers (config-select, secrets-file) run `helm.InitImage`, busybox 1.36.1 pinned by digest (#17 step 4), so a document whose service images are all pinned validates.
 
+Workload runtime limits come from `operator.runtime_memory`. The JVM uses `kernel_heap_mib`, `eventbus_heap_mib` and `stratum_heap_mib` for the respective maximum heaps. Set `java_initial_mib` to give each configured heap an initial size. Redo and blobstore use `redo_limit_mib` and `blobstore_limit_mib` for their Go soft limits. Sizes are unsigned integers in MiB. Omitted or zero limits leave runtime tuning unset. The operator rejects a heap smaller than its initial size and a budget at or above its container limit. An absent runtime_memory block triggers a startup warning. At cutover, deploy the matching operator image and budgeted configuration together. Do not start an older operator with a document containing the new field.
+
+Which images a document deploys is the document's alone. The operator part's `local_images` selects locally built images (`<value>/schematic/<service>:local` when the value contains `/` or `:`, else `schematic/<service>:local`) and an `Always` pull; unset, the chart names the released `ghcr.io/tacplus-dev/<service>`. A digest in `image_digests` replaces the tag either way. The generator reads no `SCHEMATIC_LOCAL_IMAGES` from its environment, and the operator's chart passes none, so the same document renders the same images in a local shell and in a pod. Fleet assembly must provide the setting explicitly: whatever builds the document for local images writes `local_images` into `operator.yaml` before `uni-config assemble`. A pipeline that only exports the variable now gets released images.
+
 Top-level `tenants`, `tenant_configs` and `tenant_secrets` are refused, as is a `tenants/` directory during assembly. The fleet still uses `operator.tenants` and `operator.tenant_ids` when kernel refuses access to its records. Both remain accepted pending Jody’s answer to Q2 on tacplus-dev/operator#17 and the move tracked by tacplus-dev/kernel#69.
 
-The persistent `--uni-config FILE` flag expands the document before the command runs. An explicit `--dir` must be new, empty or a previous expansion. Each file is `0600` and each directory is `0700`. With no `--dir`, the operator creates a private temporary directory and removes it on command exit. In-cluster mode checks a file input every 30 seconds and stops its manager when the bytes change.
+The persistent `--uni-config FILE` flag expands the document before the command runs. The operator itself (no subcommand) starting in a pod first applies the full `validate` check; a subcommand, and the operator run outside a pod, only parse the document. An explicit `--dir` must be new, empty or a previous expansion. Each file is `0600` and each directory is `0700`. With no `--dir`, the operator creates a private temporary directory and removes it on command exit. In-cluster mode checks a file input every 30 seconds and stops its manager when the bytes change.
 
-## In the cluster: the `uni-config` Secret (#17 step 4)
+## How the chart loads fleet configuration
 
-The in-cluster operator (its chart's pod: `POD_NAMESPACE` set, run without `--uni-config`) reads a Secret named `uni-config` in its own namespace, key `uni-config` (the serialized document), with one GET through the API at start. The Secret is never mounted. Its chart's Role grants `get` on `secrets` with `resourceNames: [uni-config]`, in the operator's namespace only. If that namespace also hosts the fleet, Helm's Secret write permissions apply to `uni-config` there too. A deployment's operator (`operator.deployment` set) gets its Role from the deployment's pipeline, which must grant the same `get`.
+The pipeline assembles the complete fleet document and writes it to the `uni-config` key of the `uni-config` Secret in the operator namespace. Apply the Secret before starting the operator. Keep the document out of Helm values and release history.
 
-- **Absent** (NotFound): the operator runs from the chart's `config.*` exactly as before. The chart renders the same bytes.
-- **Present**: the Secret is the deployment's only source. It is checked as `validate` checks it (the deployment builds, every image pinned by digest), then expanded into `/tmp/uni-config` (the pod's `/tmp` emptyDir; `0700`, files `0600`, replaced whole at each start). The operator logs one line naming the Secret and the record's digest. It polls the Secret by GET every 30 seconds and exits when the content changes or the Secret is gone, so the container restarts on the new document. The services then roll through their own config checksums.
-- **Present beside `config.*`**: refused at start, naming each `config.*` value that is set (`config.settings` and `config.crypto` when non-empty, `config.images` when set, `config.bundle` when anything else is in the config directory). Nothing is merged and nothing is compared. Install the chart without `config.*`, or delete the Secret.
-- **Invalid or unreadable**: refused at start. Errors name the field (an unknown field, a missing required secret; an unknown key under `secrets` that is not field-shaped is reported as `secrets.<unnamed key>`) or the Secret and the HTTP status, and never a value. A Forbidden, a timeout or a missing in-cluster API is not treated as absent.
+The chart mounts the Secret read-only and passes `--uni-config=/etc/schematic/uni-config/uni-config`. Kubernetes requires the Secret and key to mount the volume. The operator refuses an unreadable document, and one that fails the full `validate` check, before it expands anything, as it does for a document read through the Secret API. The chart rejects legacy `config.*` and `operator.localImages` values before Helm stores a release. Remove those arguments and set `local_images` in the assembled operator settings. Do not reuse values from a legacy release. The operator expands the document into the pod's temporary working directory (`--dir=/config/uni-config`) on each start. That directory is a child the operator creates inside the `/config` `emptyDir`: root owns the volume's root, so the operator cannot set its mode.
 
-Pipeline assembly is tracked by tacplus-dev/fleet-seatrials#28. Pods still receive service secrets through the step 2 path, which turns the `<svc>-pipeline-secrets` Secret into `/etc/tacplus/secrets.yaml`.
+To update the fleet, replace the document through the pipeline. After Kubernetes projects the update, the operator checks the file every 30 seconds. When the bytes change, the operator runs the same validation as startup. A valid replacement triggers a restart. An unreadable or invalid replacement leaves the current process running on its previous configuration. A new process validates the mounted document again and cannot start while it remains invalid. Restore the last valid document through the pipeline before restarting the pod. The operator warns on rejected content without logging the document.
+
+## Kernel version prerequisite
+
+The chart mounts kernel's bootstrap at the fixed `/etc/tacplus/bootstrap.yaml` and does not set `BOOTSTRAP_CONFIG` on kernel pods. This requires a kernel image built from tacplus-dev/kernel `315f45abe9c31305f9f8dee19acad872f35349a0` (the commit fleet `f94cad8` pins) or later, whose `Bootstrap` reads that fixed path unless `-c` names another and ignores `BOOTSTRAP_CONFIG`.
+
+That kernel also reads `Config.k8s_service_account_audience` for projected service account tokens. The chart uses its generated default `schematic-kernel` and no longer supplies `KERNEL_K8S_TOKEN_AUDIENCE`.
+
+Deploying an older kernel with this chart is unsupported. A kernel that depends on `BOOTSTRAP_CONFIG` to find its bootstrap no longer receives it from the chart. The operator does not check the kernel image's version, so the pipeline must pin a kernel at or after that commit in `images.yaml` before it applies this chart.
+
+## OPA version prerequisite
+
+Before starting this operator image, pin an OPA image that uses the same generated bootstrap path as the chassis. This also applies to an image-only upgrade on an older chart. The operator binary renders the OPA workload each time it reconciles. Regenerate OPA with a compiler that exposes Go `grpcconfig.ConfigPath()`. The fleet mounts the policies at `/etc/tacplus/bootstrap.yaml`. Older OPA images use `BOOTSTRAP_CONFIG` to locate those policies and would skip loading them. The operator no longer sets this variable for any workload. Validation checks image digests but cannot establish which bootstrap paths the image supports.
+
+## Blobstore version prerequisite
+
+On fleets that run blobstore, pin an image supporting tacplus-dev/blobstore#10 before installing this chart. The operator writes replica addresses to blobstore's `Config.peers`. Older images relying on `BLOBSTORE_PEERS` cannot discover peers from this chart. Check the rendered addresses against the replica set before switching.
+
+## Upgrade and rollback
+
+Do not upgrade the operator image on its own. A reconcile without `operator.runtime_memory` removes the previous explicit runtime limits. To preserve the old settings, supply `kernel_heap_mib` (512), `eventbus_heap_mib` (1024), `stratum_heap_mib` (1024), `java_initial_mib` (128), `redo_limit_mib` (400) and `blobstore_limit_mib` (400) in the new document. Confirm the rendered settings before cutover.
+
+Chart 0.2.0 removes the legacy values. Before upgrading, retain the previous pipeline inputs and pinned images privately. Verify the image prerequisites above, all configured memory budgets and the size of the assembled Secret data (at most 1 MiB). A bare operator invocation inside a Kubernetes CI pod performs full validation when both Kubernetes service host and port are present. Use the validation subcommand for a preflight check.
+
+Pause reconciliation and stop the old operator before applying the new Secret. An old pod restarting beside the Secret and legacy values can refuse to start. Hand off service Secret ownership and upgrade the chart without reusing the old values. Confirm that the operator loads the document and the services load their policies before resuming reconciliation.
+
+For rollback, stop the new operator first. Restore the previous pipeline's ownership of service credentials and its matching configuration and image set. Remove the new document mount and its Secret before starting the previous chart with the saved legacy values. A Helm rollback alone leaves the new Secret in place. Older Helm revisions can still contain crypto material. Restrict access to this history and use the deployment's rotation and history retention procedures.
+
+## Service credentials
+
+On the UniConfig path the operator writes the OAuth Apple key and, when enabled, the mailbox Gmail credential directly to the corresponding `<svc>-pipeline-secrets` Secret before installing or upgrading the workloads. The existing init container turns that Secret into `/etc/tacplus/secrets.yaml`. Removing a credential from the document clears its key for the enabled service. Each consuming pod template carries a checksum of its own keys so a credential change rolls only that service.
+
+Disabling mailbox stops reconciliation of its Secret. To retire a Gmail credential, remove the Gmail configuration and key while mailbox is enabled, verify the key was cleared, then disable mailbox.
+
+Stop separate pipeline writes to these keys when switching to UniConfig. Legacy deployments continue to use pipeline-managed Secrets. Dry runs show the rollout checksums and never write the Secrets. Pipeline assembly is tracked by tacplus-dev/fleet-seatrials#28.

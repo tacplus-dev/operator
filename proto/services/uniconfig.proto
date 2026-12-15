@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package operatorv1 defines the versioned deployment uni-config (#17).
-// The CLI assembles it from the deployment's config directory and versioned
-// secrets. Its record omits secret values and retains their immutable versions.
+// The CLI assembles it from the deployment's config directory and supplied
+// secrets. Its record omits secret values and retains any supplied versions.
 // A breaking change to the document requires a new package.
 
 syntax = "proto3";
@@ -47,12 +47,12 @@ message UniConfig {
   // (e.g. "idp/claims.rego"), with its source as the value.
   map<string, string> opa_policies = 4 [(spec.assert_max_size) = 256];
 
-  // secrets is the value of every secret the deployment uses, resolved from
-  // secret_versions. Present only in the document applied to the cluster:
+  // secrets is the value of every secret the deployment uses, supplied by
+  // the pipeline. Present only in the document applied to the cluster:
   // the record never holds it.
   Secrets secrets = 5;
 
-  // secret_versions names, for each field of secrets by its path ("crypto",
+  // secret_versions is optional. When nonempty it names, for each field of secrets by its path ("crypto",
   // "oauth_apple_signin_key_p8"), the immutable secret version its value is:
   // projects/<project>/secrets/<secret>/versions/<n>, never "latest". It is
   // what the record keeps, so a known-good document says which secret it ran
@@ -60,7 +60,7 @@ message UniConfig {
   map<string, string> secret_versions = 6 [(spec.assert_max_size) = 16, (spec.not_sensitive) = true];
 }
 
-// Secrets is the secret part of a uni-config: one field per secret version.
+// Secrets is the secret part of a uni-config: one field per secret.
 // Every field is sensitive, so RedactUniConfig shows it as REDACTED; each is a
 // string in this package, which is what a generated Redact can see through. A
 // service credential here is scoped to the named service.

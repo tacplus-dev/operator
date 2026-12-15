@@ -16,8 +16,8 @@ metadata:
     {{- include "schematic-operator.labels" $ | nindent 4 }}
 rules:
   {{- if eq $ns $.Values.operator.namespace }}
-  # The operator reads its deployment's uni-config Secret by name with only GET
-  # through the API. The Secret is never mounted.
+  # The legacy API path reads the uni-config Secret by name. The current
+  # chart mounts the Secret and does not use this grant.
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["uni-config"]
@@ -34,6 +34,7 @@ rules:
   # resourceNames cover them. Kubernetes cannot restrict create by name.
   # Helm creates, patches and deletes <name>-config and gitlab-registry
   # Secrets from the chart. The pruner gets and deletes stale <name>-config.
+  # The operator gets, creates and updates <svc>-pipeline-secrets directly.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]

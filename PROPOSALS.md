@@ -39,15 +39,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   0.3 will meet the same thing the first time a dependency's contract moves under it. A pin per line belongs in
   tacplus (`tacplus.lock` recording the contracts' and the registry's versions); it is a feature there, awaiting
   design and Jody.
-- **Retire the last `BOOTSTRAP_CONFIG`** (2026-12-02, #78, #75, #17; narrowed
-  2026-12-09 by #17 steps 1 and 2): every service pod has its bootstrap at 2.8's `/etc/tacplus/bootstrap.yaml` and names its
-  kernel token in `k8s_token_file` (tacplus-dev/tacplus#262), and the chart no longer sets `KERNEL_K8S_TOKEN_FILE`, nor
-  `BOOTSTRAP_CONFIG` on any pod except opa (`serviceSpec.BootstrapEnv`). Drop it once opa's `main.go` reads
-  its bootstrap policies from `/etc/tacplus/bootstrap.yaml`.
-- **mailbox reads its Secrets from `SECRETS_PATH`** (2026-12-09, #17 step 2). The operator delivers the Gmail key in
-  `/etc/tacplus/secrets.yaml`. Mailbox main (`src/service.rs:704`) reads only
-  `PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON`. Until mailbox reads the file, a deployment that sets
-  mailbox `Config.gmail` fails at startup with an error naming that variable. The fleet does not run mailbox.
 - **`operator.tenants` and `operator.tenant_ids` in the uni-config** (2026-12-10, #17 step 3). The hub's branch refused
   both as tenant existence (71ef767). The fleet's operator.yaml sets them, and the operator falls back to them when
   kernel refuses it its records (ee60476), so `validate` accepts them until Jody answers Q2 on #17 (tenant existence
@@ -59,12 +50,14 @@ the looper then marks it `promoted` or `declined` here with the date.
   `oauth_apple_signin_key_p8` for the Apple provider), then for every image by digest (`images.yaml` from
   `scripts/resolve-digests.sh`) and the init image above. `services/oauth.yaml` holds no `client_secret`.
 - **The fleet's side of the `uni-config` Secret** (2026-12-10, #17 step 4, for tacplus-dev/fleet-seatrials#28,
-  step 5). The operator reads the Secret when it exists and refuses it beside any `config.*`, so step 5 applies the
-  Secret and runs `helm upgrade` without `config.*` in one go. The fleet's deploy/operator-role.yaml already grants
-  `get` on every Secret in the platform namespace, and the operator needs no more. The Secret's change restarts the
-  operator by its own poll, not a chart checksum: `helm template` cannot see a Secret, so a `lookup` annotation would
-  be empty in the fleet's diff, and a `kubectl apply` of the Secret alone would roll nothing. Removing `config.*`
-  from the chart is step 6.
+  step 5; revised 2026-12-14). The operator's chart mounts the Secret and rejects `config.*` and
+  `operator.localImages`. Step 5 applies the Secret first, then runs `helm upgrade` without legacy values. With
+  no Secret the operator pod waits on its volume and never starts. The chart also needs kernel 315f45ab or later
+  (docs/uni-config.md), which fleet f94cad8 already pins. The OPA image must also read the fixed bootstrap path
+  before cutover. The fleet's deploy/operator-role.yaml already grants `get`, `create` and `update` on Secrets in
+  the platform namespace, including service keys. The operator restarts when its poll detects a changed
+  file, not a chart checksum: `helm template` cannot see a Secret, so a `lookup` annotation would be empty in the
+  fleet's diff, and a `kubectl apply` of the Secret alone would roll nothing.
 - **Decide what the restore tenant is for now that redo has left it** (2026-11-28, #57): nothing runs in
   `tac-<deployment>-00000002` since redo became one `/system` instance, yet the operator still reserves restore (tid
   `00000002`), lists it in kernel's `Config.tenants` and asks deploymentproxy for its namespace. Retiring it changes
@@ -211,6 +204,10 @@ the looper then marks it `promoted` or `declined` here with the date.
   pigeons get the tenant pool's toleration and selector from the same `helm.TenantScheduling`.
 
 ## Promoted / declined
+- **Retire the last `BOOTSTRAP_CONFIG`** (#78, #75, #17). Implemented in the 2026-12-15 candidate.
+  Pin compatible kernel and OPA images before upgrading (docs/uni-config.md).
+- **mailbox reads its Secrets from `SECRETS_PATH`** (#17 step 2). Verified in the 2026-12-15 candidate.
+  Mailbox (`src/service.rs`, 2206b2b) reads `Secrets.gmail_service_account_json` there.
 - **Render redo as one `/system` instance in the platform namespace** (2026-11-28, #57): promoted 2026-11-27 (hub, with
   Jody's standing agreement; ROADMAP.md), done in #57: `redo` in `tac-<deployment>` under the `/system` delegate; the
   restore tenant stays reserved with its now-empty namespace.

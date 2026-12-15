@@ -8,49 +8,7 @@ metadata:
   labels:
     app.kubernetes.io/name: schematic-operator
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: schematic-operator-0.1.0
----
-# Source: schematic-operator/templates/configmap.yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: schematic-operator-crypto
-  namespace: tac-seatrials
-  labels:
-    app.kubernetes.io/name: schematic-operator
-    app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: schematic-operator-0.1.0
-type: Opaque
-stringData:
-  crypto.yaml: "pki: {}\n"
----
-# Source: schematic-operator/templates/configmap.yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: schematic-operator-bundle
-  namespace: tac-seatrials
-  labels:
-    app.kubernetes.io/name: schematic-operator
-    app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: schematic-operator-0.1.0
-type: Opaque
-stringData:
-  config-bundle.tar.gz.b64: "c2VydmljZXMK"
----
-# Source: schematic-operator/templates/configmap.yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: schematic-operator-config
-  namespace: tac-seatrials
-  labels:
-    app.kubernetes.io/name: schematic-operator
-    app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: schematic-operator-0.1.0
-data:
-  operator.yaml: "deployment: seatrials\n"
-  images.yaml: "image_digests: {}\n"
+    helm.sh/chart: schematic-operator-0.2.0
 ---
 # Source: schematic-operator/templates/deployment.yaml
 apiVersion: apps/v1
@@ -61,7 +19,7 @@ metadata:
   labels:
     app.kubernetes.io/name: schematic-operator
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: schematic-operator-0.1.0
+    helm.sh/chart: schematic-operator-0.2.0
 spec:
   replicas: 1
   selector:
@@ -69,19 +27,17 @@ spec:
       app: schematic-operator
   template:
     metadata:
-      annotations:
-        checksum/config-settings: "1f5853e78f5f8cf9afd4c9d851e4493071219dcf7668bf733980f90267ef82f8"
-        checksum/config-crypto: "bef96afdde76061600bccd0c6f39dba9622606361efdc26503c9f49e31dec10f"
-        checksum/config-bundle: "6b9f9e3b56ff24ebebf25bb67c5f402839fe5f3ef5a47b4265a8a9af0f53ccd7"
-        checksum/config-images: "8de57ed08d231c6ccf5cc1cd447c4edc04eaf4dbc1f0c6a264d73f271201078c"
       labels:
         app: schematic-operator
         app.kubernetes.io/name: schematic-operator
         app.kubernetes.io/managed-by: Helm
-        helm.sh/chart: schematic-operator-0.1.0
+        helm.sh/chart: schematic-operator-0.2.0
     spec:
       serviceAccountName: operator
       automountServiceAccountToken: false
+      # No service-link variables: nothing reaches the operator's environment
+      # that its uni-config does not say (#17).
+      enableServiceLinks: false
       # The release image's non-root user (#26), said here too, so no container
       # of this pod runs as root (#39).
       securityContext:
@@ -97,61 +53,23 @@ spec:
         value: arm64
         effect: NoSchedule
       
-      initContainers:
-      - name: extract-config
-        # Pinned by digest (#41, trivy KSV-0125): busybox 1.38.0's multi-arch
-        # index, what busybox:latest was when it was pinned.
-        image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
-        command:
-        - sh
-        - -c
-        - |
-          echo "Extracting config bundle..."
-          base64 -d /bundle/config-bundle.tar.gz.b64 | tar -xz -C /config
-          chmod -R a+rX /config
-          echo "Extracted:"
-          find /config/services /config/creds -type f 2>/dev/null | sort
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop:
-            - ALL
-        volumeMounts:
-        - name: config-mutable
-          mountPath: /config
-        - name: config-bundle
-          mountPath: /bundle
-          readOnly: true
       containers:
       - name: schematic-operator
         image: img
         imagePullPolicy: IfNotPresent
+        # The uni-config (#17) is the operator's only input: the one Secret the
+        # deployment's pipeline applies. The operator expands it into
+        # /config/uni-config, its working directory, at every start, and
+        # restarts when the mounted Secret changes. That directory is one the
+        # operator creates inside the /config emptyDir, never the volume's root:
+        # root owns that, and the operator sets its working directory's mode,
+        # which only an owner may. --home puts what it and the helm SDK keep
+        # under a home on the /tmp emptyDir: the root filesystem is read-only,
+        # and no env carries it (the uni-config is the only configuration, #17).
         args:
-        - "--dir=/config"
-        env:
-        - name: SCHEMATIC_OPERATOR_DIR
-          value: /config
-        # The root filesystem is read-only: whatever the operator or the helm
-        # SDK keeps under a home goes to the /tmp emptyDir instead.
-        - name: HOME
-          value: /tmp
-        - name: HELM_CACHE_HOME
-          value: /tmp/helm/cache
-        - name: HELM_CONFIG_HOME
-          value: /tmp/helm/config
-        - name: HELM_DATA_HOME
-          value: /tmp/helm/data
-        - name: POD_NAMESPACE
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.namespace
-        # Mirrors the SCHEMATIC_LOCAL_IMAGES env var the one-shot `apply` CLI
-        # reads from its shell (pkg/helm/generator.go imageRefProj) so the
-        # in-cluster reconciler resolves the same image references instead of
-        # always falling back to the released images on ghcr.io/tacplus-dev.
-        - name: SCHEMATIC_LOCAL_IMAGES
-          value: "x"
+        - "--dir=/config/uni-config"
+        - "--home=/tmp"
+        - "--uni-config=/etc/schematic/uni-config/uni-config"
         ports:
         - containerPort: 8080
           name: metrics
@@ -175,8 +93,10 @@ spec:
         - name: kernel-token
           mountPath: /var/run/secrets/schematic/kernel
           readOnly: true
-        # The config directory the operator writes, in either layout: the
-        # extracted bundle, or empty without one.
+        - name: uni-config
+          mountPath: /etc/schematic/uni-config
+          readOnly: true
+        # Holds the operator's working directory: the uni-config expanded.
         - name: config-mutable
           mountPath: /config
         - name: tmp
@@ -190,17 +110,6 @@ spec:
         # read kernel's tenant records (pkg/bootstrap/kernelconfigstate.go).
         - name: chassis-bootstrap
           mountPath: /etc/tacplus
-        # operator.yaml and crypto.yaml overlaid on top of the extracted bundle
-        - name: config
-          mountPath: /config/operator.yaml
-          subPath: operator.yaml
-        - name: crypto
-          mountPath: /config/crypto.yaml
-          subPath: crypto.yaml
-        - name: config
-          mountPath: /config/images.yaml
-          subPath: images.yaml
-          readOnly: true
       volumes:
       - name: kubernetes-api-token
         projected:
@@ -227,18 +136,17 @@ spec:
               path: token
               audience: schematic-kernel
               expirationSeconds: 3600
-      - name: config
-        configMap:
-          name: schematic-operator-config
-      - name: crypto
+      # Applied by the deployment's pipeline, never by this chart: it holds every
+      # secret of the deployment, which must not travel in helm values.
+      - name: uni-config
         secret:
-          secretName: schematic-operator-crypto
+          secretName: uni-config
+          items:
+          - key: uni-config
+            path: uni-config
       - name: config-mutable
         emptyDir: {}
       - name: tmp
         emptyDir: {}
       - name: chassis-bootstrap
         emptyDir: {}
-      - name: config-bundle
-        secret:
-          secretName: schematic-operator-bundle
