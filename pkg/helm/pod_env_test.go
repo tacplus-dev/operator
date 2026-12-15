@@ -20,11 +20,10 @@ import (
 var podEnvSources = map[string]string{
 	"WEB_ROOT": "operator.web_root: the dev render's gateway serves the webapp from that host directory",
 
-	"BOOTSTRAP_CONFIG":          "not yet: kernel's Bootstrap.parseConfigArg reads it (until kernel#93 is on the fleet) and opa's main.go reads its policies from that file; every other image reads the fixed /etc/tacplus/bootstrap.yaml (tacplus#262)",
-	"KERNEL_K8S_TOKEN_AUDIENCE": "not yet: kernel's ClusterServer.kubernetesTokenAudience reads it; kernel#93 moves it to kernel's Config.k8s_token_audience",
-	"JDK_JAVA_OPTIONS":          "not yet: the JVM's heap; #17 step 9 makes it a typed memory budget in the uni-config",
-	"GOMEMLIMIT":                "not yet: the Go runtime's soft limit; #17 step 9 makes it a typed memory budget in the uni-config",
-	"BLOBSTORE_PEERS":           "not yet: no blobstore release reads it (Config.peers since blobstore#10, which the operator does not render yet); goes when the operator renders Config.peers",
+	"BOOTSTRAP_CONFIG": "not yet: opa's main.go reads its policies from that file; every other image reads the fixed /etc/tacplus/bootstrap.yaml (tacplus#262)",
+	"JDK_JAVA_OPTIONS": "not yet: the JVM's heap; #17 step 9 makes it a typed memory budget in the uni-config",
+	"GOMEMLIMIT":       "not yet: the Go runtime's soft limit; #17 step 9 makes it a typed memory budget in the uni-config",
+	"BLOBSTORE_PEERS":  "not yet: no blobstore release reads it (Config.peers since blobstore#10, which the operator does not render yet); goes when the operator renders Config.peers",
 }
 
 // seaTrialsConfig is fleet-seatrials' deploy/bootstrap/operator.yaml in shape:

@@ -42,10 +42,8 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **Retire the last `BOOTSTRAP_CONFIG`** (2026-12-02, #78, #75, #17; narrowed
   2026-12-09 by #17 steps 1 and 2): every service pod has its bootstrap at 2.8's `/etc/tacplus/bootstrap.yaml` and names its
   kernel token in `k8s_token_file` (tacplus-dev/tacplus#262), and the chart no longer sets `KERNEL_K8S_TOKEN_FILE`, nor
-  `BOOTSTRAP_CONFIG` on any pod but two whose images still read it (`serviceSpec.BootstrapEnv`): kernel
-  (`Bootstrap.parseConfigArg`, until kernel#93 is on the fleet) and opa (`main.go` reads its bootstrap policies from the
-  file it names; opa can read `/etc/tacplus/bootstrap.yaml` instead, an opa change). Left: drop those two once their
-  images no longer read it.
+  `BOOTSTRAP_CONFIG` on any pod except opa (`serviceSpec.BootstrapEnv`). Drop it once opa's `main.go` reads
+  its bootstrap policies from `/etc/tacplus/bootstrap.yaml`.
 - **mailbox reads its Secrets from `SECRETS_PATH`** (2026-12-09, #17 step 2). The operator delivers the Gmail key in
   `/etc/tacplus/secrets.yaml`. Mailbox main (`src/service.rs:704`) reads only
   `PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON`. Until mailbox reads the file, a deployment that sets

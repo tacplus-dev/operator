@@ -68,11 +68,8 @@ func TestEveryServiceReadsItsBootstrapAtTheFixedPath(t *testing.T) {
 	}
 }
 
-// bootstrapEnvReaders are the services whose image still reads
-// BOOTSTRAP_CONFIG (serviceSpec.BootstrapEnv): kernel's Bootstrap.parseConfigArg
-// (until kernel#93 is on the fleet) and opa's main.go, which reads its
-// policies from that file.
-var bootstrapEnvReaders = map[string]bool{"kernel": true, "opa": true}
+// OPA still reads its policies from the file named by BOOTSTRAP_CONFIG.
+var bootstrapEnvReaders = map[string]bool{"opa": true}
 
 // mountedFile is the volume and the file in it that file is in the container
 // with mounts: a subPath mount of the file itself, or a file under a mounted
