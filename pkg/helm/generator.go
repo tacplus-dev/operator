@@ -532,12 +532,8 @@ type serviceSpec struct {
 	HasServiceConfig bool
 	HasHazelcast     bool
 	ListenPort       int32 // gRPC listen port: 5000 for Java (kernel), 8443 for Rust/Tacplus
-	// BootstrapEnv, if true, sets BOOTSTRAP_CONFIG to the file the pod's
-	// bootstrap is mounted at, for an image that still reads it there: kernel
-	// (Bootstrap.parseConfigArg, until kernel#93) and opa (main.go reads its
-	// policies from that file, beside the chassis' fixed path). Every chassis
-	// tacplus generates since tacplus#262 reads bootstrapConfigPath, never the
-	// variable (#17).
+	// BootstrapEnv sets BOOTSTRAP_CONFIG for OPA, whose main.go reads its
+	// policies from that file alongside the generated chassis' fixed path.
 	BootstrapEnv bool
 	// ExtraEnvVars, if non-empty, is appended to the env block in the Deployment.
 	// Each entry should be a fully-formed YAML env var block (name + value lines).
@@ -1129,10 +1125,6 @@ const (
 // pod reads, the operator's own included (helm/templates/deployment.yaml).
 const KernelServiceTokenFile = kernelServiceTokenFile
 
-func kernelTokenAudience() string {
-	return "schematic-kernel"
-}
-
 // kernelTokenVolumeName is the projected-token volume withKernelServiceAuth
 // adds. Carrying it is what makes a serviceSpec kernel-authenticated, so it is
 // also how KernelAuthServiceNames recognises one.
@@ -1149,7 +1141,7 @@ func withKernelServiceAuth(svc serviceSpec) serviceSpec {
 		VolumeName:        kernelTokenVolumeName,
 		MountPath:         kernelServiceTokenMountPath,
 		TokenPath:         "token",
-		Audience:          kernelTokenAudience(),
+		Audience:          protoKernel.DefaultK8sServiceAccountAudience,
 		ExpirationSeconds: 3600,
 	})
 	// The chassis reads the token's path from its bootstrap's k8s_token_file
@@ -1267,7 +1259,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// (seatrials, 2026-11-26: kernel's and eventbus's 2Gi claims waited for good
 	// while stratum's 5Gi bound). TestNoVolumeBelowHyperdiskMinimum holds it.
 	svcs := []serviceSpec{
-		{Name: "kernel", Replicas: topo.KernelNodes, Image: g.imageRef(cfg, "kernel"), HasGRPC: true, HasPVC: true, Storage: "4Gi", HasHazelcast: true, ListenPort: 5000, IsStatefulSet: true, OrderedReady: true, KernelBootstrap: true, BootstrapEnv: true, ConfigHasKeyMaterial: true,
+		{Name: "kernel", Replicas: topo.KernelNodes, Image: g.imageRef(cfg, "kernel"), HasGRPC: true, HasPVC: true, Storage: "4Gi", HasHazelcast: true, ListenPort: 5000, IsStatefulSet: true, OrderedReady: true, KernelBootstrap: true, ConfigHasKeyMaterial: true,
 			ConfigOverrideMount: true,
 			// kernel's peers dial its member port at its pod's stable DNS name
 			// (tacplus-dev/kernel#42).
@@ -1284,9 +1276,6 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 					IncludeNamespace:  true,
 				},
 			},
-			ExtraEnvVars: fmt.Sprintf(`        - name: KERNEL_K8S_TOKEN_AUDIENCE
-          value: %s
-`, kernelTokenAudience()),
 			MemRequest: "384Mi", MemLimit: "1Gi", CpuRequest: "250m", JavaHeap: "512m", JavaHeapMin: "128m"},
 		withKernelServiceAuth(serviceSpec{Name: "eventbus", Replicas: topo.EventbusNodes, Image: g.imageRef(cfg, "eventbus"), HasGRPC: true, HasPVC: true, Storage: "4Gi", ListenPort: 8443,
 			// Measured 2026-09-19 on the live fleet: ~30m steady. 250m reserved

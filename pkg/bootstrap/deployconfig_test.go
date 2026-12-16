@@ -354,6 +354,13 @@ func TestBundleServiceValuesCarriesNonEmptyKernelAndServiceConfigs(t *testing.T)
 		if !strings.Contains(cfg, "cluster_name") {
 			t.Fatalf("%s.config does not look like a kernel config:\n%s", key, cfg)
 		}
+		var fields map[string]any
+		if err := yaml.Unmarshal([]byte(cfg), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if got := fields["k8s_service_account_audience"]; got != protoKernel.DefaultK8sServiceAccountAudience {
+			t.Fatalf("%s projected token audience = %v, want %q", key, got, protoKernel.DefaultK8sServiceAccountAudience)
+		}
 	}
 	// bootstrapN keys must not leak into values.
 	for _, bad := range []string{"bootstrap0", "bootstrap1"} {

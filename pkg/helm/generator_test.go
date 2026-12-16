@@ -42,10 +42,12 @@ func TestGenerateKernelProjectedTokens(t *testing.T) {
 	})
 
 	statefulSet := chartFile(t, charts, "templates/kernel/statefulset.yaml")
+	if strings.Contains(statefulSet, "KERNEL_K8S_TOKEN_AUDIENCE") {
+		t.Fatal("kernel audience must come from the typed config")
+	}
 	for _, want := range []string{
 		"serviceAccountName: kernel",
 		"automountServiceAccountToken: false",
-		"- name: KERNEL_K8S_TOKEN_AUDIENCE\n          value: schematic-kernel",
 		"defaultMode: 0444",
 		"path: token",
 		"- name: kubernetes-api-token\n          mountPath: /var/run/secrets/kubernetes.io/serviceaccount\n          readOnly: true",
