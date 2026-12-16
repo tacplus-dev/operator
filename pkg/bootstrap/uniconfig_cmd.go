@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"gopkg.in/yaml.v3"
 
 	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
 )
@@ -223,12 +225,29 @@ func assembleSecretsFromEnv(uc *protoOperatorV1.UniConfig, cryptoEnv string, fie
 			return fmt.Errorf("--secret-from-env %q: want <field>=<VARIABLE>", f)
 		}
 		fd := m.Descriptor().Fields().ByName(protoreflect.Name(field))
-		if fd == nil || fd.Kind() != protoreflect.StringKind {
+		if fd == nil || (fd.Kind() != protoreflect.StringKind && field != "oauth_provider_client_secrets") {
 			return fmt.Errorf("--secret-from-env: secrets.%s is not a field of secrets", field)
 		}
 		value, set := lookup(variable)
 		if !set {
 			return fmt.Errorf("--secret-from-env secrets.%s: %s is not set", field, variable)
+		}
+		if field == "oauth_provider_client_secrets" {
+			// YAML's strict duplicate-key check also applies to JSON objects.
+			var entries map[string]any
+			if !json.Valid([]byte(value)) || yaml.Unmarshal([]byte(value), &entries) != nil || entries == nil {
+				return fmt.Errorf("--secret-from-env secrets.%s: expected a JSON object with unique provider names", field)
+			}
+			providers := make(map[string]*protoOperatorV1.OAuthProviderSecret, len(entries))
+			for name, raw := range entries {
+				secret, ok := raw.(string)
+				if !ok {
+					return fmt.Errorf("--secret-from-env secrets.%s: expected string values", field)
+				}
+				providers[name] = &protoOperatorV1.OAuthProviderSecret{ClientSecret: secret}
+			}
+			uc.Secrets.OauthProviderClientSecrets = providers
+			continue
 		}
 		m.Set(fd, protoreflect.ValueOfString(value))
 	}

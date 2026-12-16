@@ -474,6 +474,17 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 				return err
 			}
 			protoOauth.ConfigDefaults(cfg)
+			if _, err := os.Stat(filepath.Join(cfgDir, uniConfigExpandedMarker)); err == nil {
+				secrets, err := LoadServiceSecrets(cfgDir)
+				if err != nil {
+					return err
+				}
+				if err := bindProviderSecrets(cfg, secrets); err != nil {
+					return err
+				}
+			} else if !os.IsNotExist(err) {
+				return err
+			}
 			holder.OauthConfig = cfg
 			hasHolder = true
 			return nil

@@ -496,6 +496,7 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 		return err
 	}
 
+	var providers *protoOauth.Config
 	for _, name := range sortedKeys(uc.GetServices()) {
 		if !serviceNameRe.MatchString(name) {
 			return fmt.Errorf("uni-config: services key %q is not a service name", name)
@@ -528,8 +529,12 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 				return fmt.Errorf("uni-config: %s: a value does not have its field's type", p)
 			}
 		} else if fd != nil {
-			if _, err := parseServiceConfig(fd, raw); err != nil {
+			holder, err := parseServiceConfig(fd, raw)
+			if err != nil {
 				return err
+			}
+			if name == "oauth" {
+				providers = holder.GetOauthConfig()
 			}
 		}
 	}
@@ -553,14 +558,11 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	// Which secrets the deployment needs: crypto always, a service's when the
 	// config that uses it is set.
 	required := []struct{ field, why string }{{"crypto", "the deployment's PKI"}}
-	if text, ok := uc.GetServices()["oauth"]; ok {
-		if oc, err := protoOauth.ConfigFromBytes([]byte(text)); err == nil {
-			for i, p := range oc.GetProviders() {
-				if p.GetApple() != nil {
-					required = append(required, struct{ field, why string }{"oauth_apple_signin_key_p8", fmt.Sprintf("services.oauth.providers[%d] is a Sign in with Apple provider", i)})
-					break
-				}
-			}
+	for i, p := range providers.GetProviders() {
+		if p.GetApple() != nil {
+			required = append(required, struct{ field, why string }{"oauth_apple_signin_key_p8", fmt.Sprintf("services.oauth.providers[%d] is a Sign in with Apple provider", i)})
+		} else if needsProviderSecret(p) {
+			required = append(required, struct{ field, why string }{"oauth_provider_client_secrets", fmt.Sprintf("services.oauth.providers[%d] uses client secret authentication", i)})
 		}
 	}
 	if text, ok := uc.GetServices()["mailbox"]; ok {
@@ -601,12 +603,47 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 			return fmt.Errorf("uni-config: secrets.%s has no version in secret_versions: a value no record can name is not reproducible", field)
 		}
 	}
+	if err := bindProviderSecrets(providers, uc.GetSecrets()); err != nil {
+		return err
+	}
 	crypto, err := protoOperator.ConfigFromBytes([]byte(uc.GetSecrets().GetCrypto()))
 	if err != nil {
 		return fmt.Errorf("uni-config: secrets.crypto is not a crypto.yaml")
 	}
 	if len(crypto.GetPki().GetRootCa().GetChain()) == 0 {
 		return fmt.Errorf("uni-config: secrets.crypto: pki.root_ca is required")
+	}
+	return nil
+}
+
+func needsProviderSecret(p *protoOauth.ProviderConfig) bool {
+	return p.GetEnable() && p.GetApple() == nil && p.GetClientAuth() != protoOauth.ClientAuth_CLIENT_AUTH_FEDERATED
+}
+
+// bindProviderSecrets joins only the fleet OAuth provider list and its private
+// inputs. Neither tenant configuration nor the public service YAML is changed.
+func bindProviderSecrets(cfg *protoOauth.Config, secrets *protoOperatorV1.Secrets) error {
+	entries := secrets.GetOauthProviderClientSecrets()
+	seen := make(map[string]bool)
+	used := 0
+	for i, p := range cfg.GetProviders() {
+		name := p.GetName()
+		if name == "" || seen[name] {
+			return fmt.Errorf("uni-config: services.oauth.providers[%d].name must be present and unique", i)
+		}
+		seen[name] = true
+		if !needsProviderSecret(p) {
+			continue
+		}
+		credential := entries[name]
+		if credential.GetClientSecret() == "" {
+			return fmt.Errorf("uni-config: secrets.oauth_provider_client_secrets missing entry for services.oauth.providers[%d]", i)
+		}
+		p.ClientSecret = credential.GetClientSecret()
+		used++
+	}
+	if used != len(entries) {
+		return fmt.Errorf("uni-config: secrets.oauth_provider_client_secrets contains an unused entry")
 	}
 	return nil
 }
@@ -936,6 +973,7 @@ func LoadServiceSecrets(dir string) (*protoOperatorV1.Secrets, error) {
 func serviceSecretsOf(s *protoOperatorV1.Secrets) *protoOperatorV1.Secrets {
 	return &protoOperatorV1.Secrets{
 		OauthAppleSigninKeyP8:          s.GetOauthAppleSigninKeyP8(),
+		OauthProviderClientSecrets:     s.GetOauthProviderClientSecrets(),
 		MailboxGmailServiceAccountJson: s.GetMailboxGmailServiceAccountJson(),
 	}
 }

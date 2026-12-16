@@ -61,9 +61,7 @@ message UniConfig {
 }
 
 // Secrets is the secret part of a uni-config: one field per secret.
-// Every field is sensitive, so RedactUniConfig shows it as REDACTED; each is a
-// string in this package, which is what a generated Redact can see through. A
-// service credential here is scoped to the named service.
+// The generated redactor replaces each secret value with REDACTED.
 message Secrets {
   // A set value is checked against a 128-bit entropy floor, and a placeholder
   // (REDACTED, changeme) is refused, so a redacted twin is never applied.
@@ -82,4 +80,12 @@ message Secrets {
   // mailbox_gmail_service_account_json is
   // mailbox.Secrets.gmail_service_account_json, the crew-mail service account.
   string mailbox_gmail_service_account_json = 3;
+
+  // Keyed by the exact name in the fleet OAuth provider list. Tenant providers
+  // are configured separately through the tenant API.
+  map<string, OAuthProviderSecret> oauth_provider_client_secrets = 4 [(spec.assert_max_size) = 16];
+}
+
+message OAuthProviderSecret {
+  string client_secret = 1 [(spec.sensitive) = {required: true min_entropy_bits: 128}];
 }
