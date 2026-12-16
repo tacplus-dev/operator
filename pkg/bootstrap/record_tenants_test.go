@@ -24,6 +24,7 @@ func recordTenantsTestDir(t *testing.T) string {
 		Fqdn:         "console.example.com",
 		SpiffePrefix: "local.dev",
 		Tenants:      []string{"acme"},
+		TenantIds:    map[string]string{"acme": "acme0001"},
 		Topology: &protoOperator.Topology{
 			KernelNodes: 1,
 			AppServices: map[string]int32{"dog": 1},
@@ -41,6 +42,7 @@ func recordTenantsTestDir(t *testing.T) string {
 	kernelYAML, err := yaml.Marshal(&KernelSourceConfig{Delegates: []SourceDelegate{{
 		Name:               "dog",
 		TenantNamespace:    "/tenants/acme",
+		Tid:                "acme0001",
 		AuthorizedServices: []string{"dog", "kernel"},
 		KubernetesServiceAccounts: []SourceKubernetesServiceAccount{{
 			KubernetesNamespace:      "schematic",
@@ -65,10 +67,10 @@ var longTenant = strings.Repeat("a", 56) + "-com"
 func recordTenantsTestState() *protoKernel.ConfigState {
 	active := protoKernel.TenantStatus_TENANT_STATUS_ACTIVE
 	state := &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
-		{Name: "thescottsweb-com", Status: active},
+		{Name: "thescottsweb-com", Status: active, Tid: "web00001"},
 		{Name: "people", Status: active},
 		{Name: "dormant", Status: protoKernel.TenantStatus_TENANT_STATUS_SUSPENDED},
-		{Name: "acme", Status: active},
+		{Name: "acme", Status: active, Tid: "acme0001"},
 		{Name: longTenant, Status: active},
 	}}
 	for _, tn := range state.Tenants {

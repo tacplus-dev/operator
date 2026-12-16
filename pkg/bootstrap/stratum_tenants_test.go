@@ -22,6 +22,7 @@ func stratumTestConfig(t *testing.T) *protoOperator.Config {
 		Fqdn:         "console.example.com",
 		SpiffePrefix: "local.dev",
 		Tenants:      []string{"acme", "beta"},
+		TenantIds:    map[string]string{"acme": "a1b2c3d4", "beta": "b1c2d3e4"},
 		Topology: &protoOperator.Topology{
 			KernelNodes: 1,
 		},
@@ -276,11 +277,11 @@ func TestBootstrapTenantsCarryEachTenantsStratumSeeds(t *testing.T) {
 }
 
 // In the one-namespace layout every tenant's Stratum is in that namespace,
-// named for its tenant, and a tenant without a tid is listed without one:
-// kernel keeps its record, or mints it one.
+// named for its tenant. Bootstrap still binds each tenant to its immutable ID.
 func TestBootstrapTenantsCarryStratumSeedsInTheOneNamespace(t *testing.T) {
 	dir := t.TempDir()
-	writeStratumConfigDir(t, dir, stratumTestConfig(t), "{}\n")
+	cfg := stratumTestConfig(t)
+	writeStratumConfigDir(t, dir, cfg, "{}\n")
 	dc, err := BuildDeployConfigs(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -292,8 +293,8 @@ func TestBootstrapTenantsCarryStratumSeedsInTheOneNamespace(t *testing.T) {
 			t.Errorf("no bootstrap tenant %q", name)
 			continue
 		}
-		if bt.GetTid() != "" {
-			t.Errorf("%s tid = %q, want none", name, bt.GetTid())
+		if want := cfg.GetTenantIds()[name]; bt.GetTid() != want {
+			t.Errorf("%s tid = %q, want %q", name, bt.GetTid(), want)
 		}
 		want := []string{"stratum-" + name + "-0.stratum-" + name + ".schematic.svc.cluster.local:5001"}
 		if !slices.Equal(bt.GetStratumSeedMembers(), want) {

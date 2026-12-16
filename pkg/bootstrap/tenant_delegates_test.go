@@ -7,6 +7,7 @@ import (
 	"sort"
 	"testing"
 
+	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
 
@@ -54,6 +55,7 @@ func tenantTestConfig() *protoOperator.Config {
 	return &protoOperator.Config{
 		Namespace: "schematic",
 		Tenants:   []string{"acme", "beta"},
+		TenantIds: map[string]string{"acme": "acme0001", "beta": "beta0001"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:   1,
 			EventbusNodes: 1,
@@ -263,6 +265,7 @@ func TestEnsureServiceDelegatesAddsATenantToAnExistingTenantOwnedService(t *test
 	kernelPath := setupKernelYAML(t, dir, []SourceDelegate{{
 		Name:               "docmanager",
 		TenantNamespace:    "/tenants/acme",
+		Tid:                "acme0001",
 		AuthorizedServices: []string{"docmanager", "kernel"},
 		KubernetesServiceAccounts: []SourceKubernetesServiceAccount{{
 			KubernetesNamespace:      "schematic",
@@ -312,6 +315,9 @@ namespace: schematic
 tenants:
   - acme
   - beta
+tenant_ids:
+  acme: acme0001
+  beta: beta0001
 topology:
   kernel_nodes: 1
   gateway_nodes: 1
@@ -394,5 +400,111 @@ func TestEnsureServiceDelegatesGivesEachTenantItsStratum(t *testing.T) {
 	}
 	if docs != 3 {
 		t.Errorf("docmanager delegates = %d, want 3: a tenant-owned app service still fans out to every listed tenant", docs)
+	}
+}
+
+func TestBootstrapRequiresPinnedTenants(t *testing.T) {
+	cfg := &protoOperator.Config{Tenants: []string{"acme"}, TenantIds: map[string]string{"acme": "acme0001"}}
+	seed := &protoKernel.BootstrapTenant{Name: "acme"}
+	k := &protoKernel.Config{Tenants: []*protoKernel.BootstrapTenant{seed}}
+	if err := addBootstrapTenants(k, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if seed.GetTid() != "acme0001" {
+		t.Error("existing blank seed did not take the configured tenant ID")
+	}
+	if len(k.Tenants) != 2 || k.Tenants[1].GetName() != "people" || k.Tenants[1].GetTid() != "" {
+		t.Error("people should keep its fixed ID")
+	}
+	if err := addBootstrapTenants(&protoKernel.Config{Tenants: []*protoKernel.BootstrapTenant{seed, seed}}, cfg); err == nil {
+		t.Error("accepted duplicate seed")
+	}
+	cfg.TenantIds = nil
+	if err := addBootstrapTenants(&protoKernel.Config{}, cfg); err == nil {
+		t.Error("accepted an unpinned tenant")
+	}
+}
+
+func TestBootstrapDelegateDoesNotFollowAReplacementSeed(t *testing.T) {
+	cfg := &protoOperator.Config{Tenants: []string{"acme"}, TenantIds: map[string]string{"acme": "acme0001"}}
+	d := &protoKernel.Delegate{Name: "stratum", TenantNamespace: "/tenants/acme"}
+	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d}}
+	if err := addBootstrapTenants(k, cfg); err == nil {
+		t.Fatal("accepted a name-only delegate")
+	}
+	d.Tid = "acme0001"
+	if err := addBootstrapTenants(k, cfg); err != nil {
+		t.Fatal(err)
+	}
+	k.Tenants = nil
+	cfg.TenantIds["acme"] = "acme0002"
+	if err := addBootstrapTenants(k, cfg); err == nil {
+		t.Fatal("delegate followed replacement tenant")
+	}
+}
+
+func TestBootstrapDelegateApiTenantNeedsNoSeed(t *testing.T) {
+	d := &protoKernel.Delegate{Name: "stratum", TenantNamespace: "/tenants/acme", Tid: "acme0001"}
+	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d, {Name: "gateway"}, {Name: "stratum", TenantNamespace: "/tenants/people"}}}
+	if err := addBootstrapTenants(k, &protoOperator.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.Tenants) != 1 || k.Tenants[0].Name != "people" {
+		t.Fatal("delegate created a seed")
+	}
+}
+
+func TestBootstrapDelegateRoundTripAndReissue(t *testing.T) {
+	cfg := deploymentFixtureConfig()
+	dir := writeDeploymentFixture(t, cfg)
+	if err := EnsureServiceDelegates(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	dc, err := BuildDeployConfigs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := protoKernel.ConfigFromBytes(dc.BootstrapYAMLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, d := range k.GetDelegates() {
+		if d.Name == "stratum" && d.TenantNamespace == "/tenants/acme" {
+			found = true
+			if d.GetTid() != cfg.TenantIds["acme"] {
+				t.Fatal("generated delegate lost its tenant ID")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing Stratum delegate")
+	}
+	cfg.TenantIds["acme"] = "acme0002"
+	if err := EnsureServiceDelegates(dir, cfg); err == nil {
+		t.Fatal("reused old delegate after a tenant replacement")
+	}
+}
+
+func TestBootstrapDelegateRejectsMissingPinBeforeWriting(t *testing.T) {
+	withRegistry(t, registryMarking([]string{"stratum", "docmanager"}, nil))
+	dir := t.TempDir()
+	kernelPath := setupKernelYAML(t, dir, nil)
+	cfg := tenantTestConfig()
+	cfg.TenantIds = nil
+	if err := EnsureServiceDelegates(dir, cfg); err == nil {
+		t.Fatal("wrote delegates without tenant IDs")
+	}
+	if len(loadDelegates(t, kernelPath)) != 0 {
+		t.Fatal("invalid config wrote delegates")
+	}
+}
+
+func TestBootstrapDelegateHonorsConfiguredIDWithoutASeed(t *testing.T) {
+	d := &protoKernel.Delegate{Name: "stratum", TenantNamespace: "/tenants/acme", Tid: "acme0001"}
+	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d}}
+	cfg := &protoOperator.Config{TenantIds: map[string]string{"acme": "acme0002"}}
+	if err := addBootstrapTenants(k, cfg); err == nil {
+		t.Fatal("ignored conflicting ID")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"google.golang.org/protobuf/proto"
@@ -557,31 +558,73 @@ func withRecordTenants(cfg *protoOperator.Config, recordTenants []string, record
 // addBootstrapTenants lists in kernel's Config.tenants every tenant of cfg
 // that has a Stratum (helm.StratumTenants), with that Stratum's seed members
 // (kernel#34): kernel writes them into the tenant's TenantConfig.stratum at
-// every boot. An entry carries the tenant's tid when tenant_ids gives it one,
-// so kernel keeps as its id the one its namespace was rendered with (kernel#3),
-// and none otherwise (kernel mints one, or keeps the tenant's). The reserved
-// people tenant is listed for its seeds alone, with no tid: kernel has its
-// record. A tenant kernel.yaml already lists keeps its entry and takes the
-// seeds; the same name with another tid is refused, since a tid is immutable.
+// every boot. An existing seed can acquire its first pin from tenant_ids,
+// but an existing workload trust must already identify its own tenant.
 func addBootstrapTenants(kernelConfig *protoKernel.Config, cfg *protoOperator.Config) error {
 	listed := make(map[string]*protoKernel.BootstrapTenant, len(kernelConfig.GetTenants()))
 	for _, t := range kernelConfig.GetTenants() {
-		listed[t.GetName()] = t
+		name := t.GetName()
+		if _, exists := listed[name]; exists {
+			return fmt.Errorf("duplicate bootstrap tenant %q", name)
+		}
+		if tid := cfg.GetTenantIds()[name]; tid != "" {
+			if t.GetTid() != "" && t.GetTid() != tid {
+				return fmt.Errorf("tenant %q: kernel.yaml lists tid %s, operator.yaml %s", name, t.GetTid(), tid)
+			}
+			t.Tid = tid
+		}
+		listed[name] = t
 	}
 	for _, name := range helm.StratumTenants(cfg) {
-		tid := cfg.GetTenantIds()[name]
-		if name == deployment.PeopleTenant {
-			tid = ""
+		t, exists := listed[name]
+		if !exists {
+			t = &protoKernel.BootstrapTenant{Name: name, Tid: cfg.GetTenantIds()[name]}
+			listed[name] = t
+			kernelConfig.Tenants = append(kernelConfig.Tenants, t)
 		}
-		seeds := helm.StratumSeedMembers(cfg, name)
-		if have, ok := listed[name]; ok {
-			if have.GetTid() != "" && tid != "" && have.GetTid() != tid {
-				return fmt.Errorf("tenant %q: kernel.yaml lists tid %s, operator.yaml %s", name, have.GetTid(), tid)
+		t.StratumSeedMembers = helm.StratumSeedMembers(cfg, name)
+	}
+	for _, t := range kernelConfig.GetTenants() {
+		switch t.GetName() {
+		case deployment.PeopleTenant:
+			if t.GetTid() != "" && t.GetTid() != deployment.PeopleTid {
+				return fmt.Errorf("people has a fixed tenant ID")
 			}
-			have.StratumSeedMembers = seeds
-			continue
+		case deployment.RestoreTenant:
+			return fmt.Errorf("restore cannot be configured as a bootstrap tenant")
+		default:
+			if err := deployment.ValidateTenantTid(t.GetName(), t.GetTid()); err != nil {
+				return fmt.Errorf("bootstrap tenant %q: %w", t.GetName(), err)
+			}
 		}
-		kernelConfig.Tenants = append(kernelConfig.Tenants, &protoKernel.BootstrapTenant{Name: name, Tid: tid, StratumSeedMembers: seeds})
+	}
+	for _, d := range kernelConfig.GetDelegates() {
+		name := tenantFromNamespace(d.GetTenantNamespace())
+		if d.GetTenantNamespace() != "" && (name == "" || d.GetTenantNamespace() != tenantNamespacePrefix+name || strings.Contains(name, "/")) {
+			return fmt.Errorf("delegate %q requires a canonical tenant namespace", d.GetName())
+		}
+		expected := cfg.GetTenantIds()[name]
+		if expected == "" {
+			expected = listed[name].GetTid()
+		}
+		switch name {
+		case "":
+			if d.GetTid() != "" {
+				return fmt.Errorf("platform delegate %q cannot carry a tenant ID", d.GetName())
+			}
+			continue
+		case deployment.PeopleTenant:
+			expected = deployment.PeopleTid
+		case deployment.RestoreTenant:
+			expected = deployment.RestoreTid
+		default:
+			if err := deployment.ValidateTenantTid(name, d.GetTid()); err != nil {
+				return fmt.Errorf("delegate %q in tenant %q: %w", d.GetName(), name, err)
+			}
+		}
+		if d.GetTid() != "" && expected != "" && d.GetTid() != expected {
+			return fmt.Errorf("delegate %q: tenant %q changed ID, reissue the delegate", d.GetName(), name)
+		}
 	}
 	return nil
 }

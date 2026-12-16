@@ -41,7 +41,8 @@ func TenantRequestPath(cfgDir, tenant string) string {
 var approveTenantCmd = &cobra.Command{
 	Use:   "approve-tenant <name>",
 	Short: "Approve a tenant request and add the tenant to the cluster",
-	Long: `Approves tenant-requests/<name>.yaml (an oauth.OAuthTenantConfig) and makes
+	Long: `Requires a permanent tenant_ids entry for <name> in operator.yaml.
+Approves tenant-requests/<name>.yaml (an oauth.OAuthTenantConfig) and makes
 <name> a tenant of this cluster:
 
   operator.yaml                          <name> appended to tenants
@@ -73,6 +74,10 @@ Example:
 // is not already a tenant, that the request parses, and that none of its IdPs
 // is already bound to another tenant.
 func ApproveTenant(cfgDir, tenant string) error {
+	return approveTenant(cfgDir, tenant, "")
+}
+
+func approveTenant(cfgDir, tenant, issuedTid string) error {
 	cfg, err := LoadConfig(cfgDir)
 	if err != nil {
 		return err
@@ -82,6 +87,19 @@ func ApproveTenant(cfgDir, tenant string) error {
 	}
 	withTenant := proto.Clone(cfg).(*protoOperator.Config)
 	withTenant.Tenants = append(withTenant.Tenants, tenant)
+	pinned := cfg.GetTenantIds()[tenant]
+	if issuedTid != "" {
+		if pinned != "" && pinned != issuedTid {
+			return fmt.Errorf("tenant %q: configured ID disagrees with kernel", tenant)
+		}
+		if withTenant.TenantIds == nil {
+			withTenant.TenantIds = make(map[string]string)
+		}
+		withTenant.TenantIds[tenant] = issuedTid
+	}
+	if err := deployment.ValidateTenantTid(tenant, withTenant.GetTenantIds()[tenant]); err != nil {
+		return fmt.Errorf("set tenant_ids before approval: %w", err)
+	}
 	kernelPath := filepath.Join(cfgDir, "services", "kernel.yaml")
 	kernelYAML, err := withTenantDelegates(kernelPath, withTenant, tenant)
 	if err != nil {
@@ -121,7 +139,10 @@ func ApproveTenant(cfgDir, tenant string) error {
 		return err
 	}
 
-	if err := appendTenantToSettings(cfgDir, tenant); err != nil {
+	if pinned != "" {
+		issuedTid = ""
+	}
+	if err := appendTenantToSettings(cfgDir, tenant, issuedTid); err != nil {
 		return err
 	}
 	return writeConfigFile(kernelPath, kernelYAML)
@@ -234,7 +255,7 @@ func ApproveTenantRecords(cfgDir string, state *protoKernel.ConfigState) ([]stri
 			errs = append(errs, fmt.Errorf("tenant %q: filing request: %w", tenant, err))
 			continue
 		}
-		if err := ApproveTenant(cfgDir, tenant); err != nil {
+		if err := approveTenant(cfgDir, tenant, t.GetTid()); err != nil {
 			// ApproveTenant puts a refused request back where it was filed;
 			// take it away again so the next pass starts clean.
 			if rmErr := os.Remove(reqPath); rmErr != nil && !os.IsNotExist(rmErr) {
@@ -341,7 +362,7 @@ func addTenantDelegates(kernelCfg *KernelSourceConfig, cfg *protoOperator.Config
 // SaveSettings does: operator.yaml is a hand-maintained file whose comments
 // record why each setting is what it is, and a round-trip through the proto
 // would drop every one of them.
-func appendTenantToSettings(cfgDir, tenant string) error {
+func appendTenantToSettings(cfgDir, tenant, issuedTid string) error {
 	path := filepath.Join(cfgDir, OperatorSettingsFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -356,11 +377,24 @@ func appendTenantToSettings(cfgDir, tenant string) error {
 	}
 	root := doc.Content[0]
 	entry := &yaml.Node{Kind: yaml.ScalarNode, Value: tenant}
-	var tenants *yaml.Node
+	var tenants, ids *yaml.Node
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value == "tenants" {
 			tenants = root.Content[i+1]
 		}
+		if root.Content[i].Value == "tenant_ids" {
+			ids = root.Content[i+1]
+		}
+	}
+	if issuedTid != "" {
+		if ids == nil {
+			ids = &yaml.Node{Kind: yaml.MappingNode}
+			root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "tenant_ids"}, ids)
+		}
+		if ids.Kind != yaml.MappingNode {
+			return fmt.Errorf("%s: tenant_ids is not a map", OperatorSettingsFile)
+		}
+		ids.Content = append(ids.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: tenant}, &yaml.Node{Kind: yaml.ScalarNode, Value: issuedTid})
 	}
 	switch {
 	case tenants == nil:

@@ -80,6 +80,20 @@ func ValidateTid(tid string) error {
 	return nil
 }
 
+// ValidateTenantTid checks that the permanent ID belongs to the right ID range.
+func ValidateTenantTid(tenant, tid string) error {
+	if err := ValidateTid(tid); err != nil {
+		return fmt.Errorf("tenant %q: %w", tenant, err)
+	}
+	if reserved := reservedTids[tenant]; reserved != "" && tid != reserved {
+		return fmt.Errorf("tenant %q is reserved: its tid is %s in every deployment, not %s", tenant, reserved, tid)
+	}
+	if digits.MatchString(tid) && reservedTids[tenant] == "" {
+		return fmt.Errorf("tenant %q: tid %s is all digits, which is reserved for the platform", tenant, tid)
+	}
+	return nil
+}
+
 // Namespace is the platform namespace of deployment name.
 func Namespace(name string) string {
 	return NamespacePrefix + name
@@ -200,16 +214,8 @@ func Validate(cfg *protoOperator.Config) error {
 			errs = append(errs, fmt.Errorf("tenant_ids names %q, which tenants does not list", t))
 			continue
 		}
-		if err := ValidateTid(tid); err != nil {
-			errs = append(errs, fmt.Errorf("tenant %q: %w", t, err))
-			continue
-		}
-		if reserved := reservedTids[t]; reserved != "" && tid != reserved {
-			errs = append(errs, fmt.Errorf("tenant %q is reserved: its tid is %s in every deployment, not %s", t, reserved, tid))
-			continue
-		}
-		if digits.MatchString(tid) && reservedTids[t] == "" {
-			errs = append(errs, fmt.Errorf("tenant %q: tid %s is all digits, which is reserved for the platform", t, tid))
+		if err := ValidateTenantTid(t, tid); err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		if other, dup := owner[tid]; dup {
