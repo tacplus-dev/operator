@@ -365,7 +365,7 @@ message Config {
   // used to pull images from registry.gitlab.com. When set, the operator creates a
   // "gitlab-registry" docker-registry Secret in the schematic namespace as part of
   // the generated Helm chart. Keep this out of version control — store in crypto.yaml.
-  string gitlab_registry_token = 14;
+  string gitlab_registry_token = 14 [(spec.sensitive) = {}];
 
   // SPIFFE trust domain for identity URIs: the URI authority, so it must not
   // contain '/'. Workload identities are formed as
@@ -400,11 +400,11 @@ message Config {
   // configured once here rather than duplicated per app service. The
   // receiving app service's own Config must declare a matching field. Keep
   // this out of version control — store in crypto.yaml.
-  string llm_credential = 20;
+  string llm_credential = 20 [(spec.sensitive) = {}];
 
   // llm_credential_services names the app services (by AppServiceNames key)
   // that should receive llm_credential in their generated bootstrap config.
-  repeated string llm_credential_services = 21 [(spec.assert_max_size) = 64];
+  repeated string llm_credential_services = 21 [(spec.not_sensitive) = true, (spec.assert_max_size) = 64];
 
   // tenants names the tenants this cluster hosts, e.g. ["acme", "beta"]. Each
   // entry is a bare tenant name; the canonical authorization namespace is
