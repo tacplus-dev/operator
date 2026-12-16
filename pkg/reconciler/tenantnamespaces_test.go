@@ -135,7 +135,7 @@ func TestSyncTenantNamespacesCreates(t *testing.T) {
 	cl := tenantNamespaceTestClient(t, readyTrue, &created)
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 
-	if err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
+	if _, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
 		t.Fatalf("syncTenantNamespaces: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestSyncTenantNamespacesKeepsExisting(t *testing.T) {
 		existingTenantNamespace("people", "00000001"), existingTenantNamespace("restore", "00000002"))
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 
-	if err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
+	if _, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
 		t.Fatalf("syncTenantNamespaces: %v", err)
 	}
 	if len(created) != 0 {
@@ -190,7 +190,7 @@ func TestSyncTenantNamespacesDeletesRemovedTenants(t *testing.T) {
 	cl := tenantNamespaceTestClient(t, readyTrue, &created, existingTenantNamespace("gone", "z9y8x7w6"))
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 
-	if err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
+	if _, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
 		t.Fatalf("syncTenantNamespaces: %v", err)
 	}
 	got := listTenantNamespaces(t, cl)
@@ -215,8 +215,12 @@ func TestSyncTenantNamespacesKeepsUnreadTenants(t *testing.T) {
 	cl := tenantNamespaceTestClient(t, readyTrue, &created, existingTenantNamespace("globex", "g1h2i3j4"))
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 
-	if err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), false); err != nil {
-		t.Fatalf("syncTenantNamespaces: %v", err)
+	covered, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if covered {
+		t.Error("a restart with an unread tenant would replace its running workloads")
 	}
 	got := listTenantNamespaces(t, cl)
 	if _, ok := got["g1h2i3j4"]; !ok {
@@ -235,7 +239,7 @@ func TestSyncTenantNamespacesRefusesChangedTid(t *testing.T) {
 	cl := tenantNamespaceTestClient(t, readyTrue, &created, existingTenantNamespace("acme", "b0000000"))
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 
-	err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true)
+	_, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true)
 	if err == nil || !strings.Contains(err.Error(), `"acme"`) || !strings.Contains(err.Error(), "b0000000") || !strings.Contains(err.Error(), "a1b2c3d4") {
 		t.Fatalf("syncTenantNamespaces = %v, want an error naming acme and both tids", err)
 	}
@@ -272,7 +276,7 @@ func TestSyncTenantNamespacesWaitsForReady(t *testing.T) {
 	}()
 
 	start := time.Now()
-	if err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
+	if _, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
 		t.Fatalf("syncTenantNamespaces: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
@@ -291,7 +295,7 @@ func TestSyncTenantNamespacesReportsRefusal(t *testing.T) {
 	r.tenantNamespaceTimeout = time.Minute
 
 	start := time.Now()
-	err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true)
+	_, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true)
 	if err == nil {
 		t.Fatal("syncTenantNamespaces succeeded, want the refusal")
 	}
@@ -314,7 +318,7 @@ func TestSyncTenantNamespacesTimesOut(t *testing.T) {
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 	r.tenantNamespaceTimeout = 100 * time.Millisecond
 
-	err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true)
+	_, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true)
 	if err == nil {
 		t.Fatal("syncTenantNamespaces succeeded, want a timeout")
 	}
@@ -346,7 +350,7 @@ func TestSyncTenantNamespacesWithoutDeployment(t *testing.T) {
 	cfg := &protoOperator.Config{Namespace: "schematic", Tenants: []string{"acme"}}
 	r := tenantNamespaceTestReconciler(cl, cfg)
 
-	if err := r.syncTenantNamespaces(context.Background(), cfg, true); err != nil {
+	if _, err := r.syncTenantNamespaces(context.Background(), cfg, true); err != nil {
 		t.Fatalf("syncTenantNamespaces: %v", err)
 	}
 	if called {
@@ -401,5 +405,26 @@ func TestReconcileInDeploymentModeListsNoNodes(t *testing.T) {
 	}
 	if got := len(listTenantNamespaces(t, cl)); got != 3 {
 		t.Errorf("%d TenantNamespaces before the helm apply, want 3", got)
+	}
+}
+
+func TestDirectoryBootstrapCoverage(t *testing.T) {
+	var created []string
+	cl := tenantNamespaceTestClient(t, readyTrue, &created)
+	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
+	covered, err := r.syncTenantNamespaces(context.Background(), r.cfg, false)
+	if err != nil || !covered {
+		t.Fatalf("bootstrap-only coverage=%v err=%v", covered, err)
+	}
+}
+
+func TestDirectoryBootstrapCoverageWithColdCache(t *testing.T) {
+	var created []string
+	cl := tenantNamespaceTestClient(t, readyTrue, &created)
+	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
+	r.apiReader = tenantNamespaceTestClient(t, readyTrue, &created, existingTenantNamespace("globex", "g1h2i3j4"))
+	covered, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), false)
+	if err != nil || covered {
+		t.Fatalf("bootstrap coverage with missing cached tenant = %t, %v", covered, err)
 	}
 }

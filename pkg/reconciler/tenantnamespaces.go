@@ -52,17 +52,23 @@ var pendingReasons = map[string]bool{"Pending": true, "Error": true}
 // error and nothing is changed: spec.tid is immutable, and deleting the
 // object would delete the tenant's namespace.
 //
+// The result is false when a retained namespace is missing from the chart.
 // Without a deployment there are no tenant namespaces, and this does nothing.
-func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperator.Config, prune bool) error {
+func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperator.Config, prune bool) (bool, error) {
 	if cfg.GetDeployment() == "" {
-		return nil
+		return true, nil
 	}
 	ns := deployment.PlatformNamespace(cfg)
 	desired := deployment.TenantTids(cfg)
 
 	var list dpv1.TenantNamespaceList
-	if err := r.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return fmt.Errorf("listing tenant namespaces in %s: %w", ns, err)
+	var reader client.Reader = r.client
+	if !prune && r.apiReader != nil {
+		// After a restart a cache miss must not authorize a bootstrap-only upgrade.
+		reader = r.apiReader
+	}
+	if err := reader.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return false, fmt.Errorf("listing tenant namespaces in %s: %w", ns, err)
 	}
 
 	tenantOf := make(map[string]string, len(desired))
@@ -84,7 +90,7 @@ func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperato
 		}
 	}
 	if len(conflicts) > 0 {
-		return errors.Join(conflicts...)
+		return false, errors.Join(conflicts...)
 	}
 
 	for _, tid := range sortedKeys(tenantOf) {
@@ -102,7 +108,7 @@ func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperato
 			Spec: dpv1.TenantNamespaceSpec{Tid: tid},
 		}
 		if err := r.client.Create(ctx, tn); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating TenantNamespace %s/%s for tenant %q: %w", ns, tid, tenant, err)
+			return false, fmt.Errorf("creating TenantNamespace %s/%s for tenant %q: %w", ns, tid, tenant, err)
 		}
 		r.log.Info("asked deploymentproxy for a tenant namespace",
 			zap.String("tenant", tenant),
@@ -111,13 +117,15 @@ func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperato
 		)
 	}
 
+	covered := true
 	for _, tid := range sortedKeys(existing) {
 		tn := existing[tid]
 		if _, ok := tenantOf[tid]; ok || tn.DeletionTimestamp != nil {
 			continue
 		}
 		if !prune {
-			r.log.Info("keeping the TenantNamespace of a tenant not in this pass's records; kernel's records are not read yet",
+			covered = false
+			r.log.Info("keeping a tenant namespace without confirmation of deletion",
 				zap.String("tenant", tn.Annotations[tenantAnnotation]),
 				zap.String("tid", tid),
 			)
@@ -129,11 +137,11 @@ func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperato
 			zap.String("tenant_namespace", deployment.TenantNamespace(cfg.GetDeployment(), tid)),
 		)
 		if err := r.client.Delete(ctx, tn); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("deleting TenantNamespace %s/%s: %w", ns, tn.Name, err)
+			return false, fmt.Errorf("deleting TenantNamespace %s/%s: %w", ns, tn.Name, err)
 		}
 	}
 
-	return r.waitTenantNamespacesReady(ctx, ns, tenantOf)
+	return covered, r.waitTenantNamespacesReady(ctx, ns, tenantOf)
 }
 
 // waitTenantNamespacesReady polls the TenantNamespace of every tid in

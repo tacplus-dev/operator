@@ -649,17 +649,21 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 // the chart; nothing is written to the config dir for them.
 func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigState) reconciler.ServiceConfigProvider {
 	if records == nil {
-		return newServiceConfigProvider(cfgDir, nil)
+		return newServiceConfigProvider(cfgDir, nil, false)
 	}
-	return newServiceConfigProvider(cfgDir, func() (*protoKernel.ConfigState, error) { return records(), nil })
+	return newServiceConfigProvider(cfgDir, func() (*protoKernel.ConfigState, error) {
+		// Legacy ConfigState always contains people after the initial read.
+		state := records()
+		if len(state.GetTenants()) == 0 {
+			return nil, nil
+		}
+		return state, nil
+	}, false)
 }
 
-// newServiceConfigProvider is NewServiceConfigProvider whose records source
-// also says when kernel refuses this operator the read (kernelConfigState.
-// Records): no record tenant can then exist that this operator approved, so
-// the pass reports ServiceConfigs.RecordsRefused, with operator.yaml's tenants
-// alone, and TenantsComplete stays false (a refusal is not a read).
-func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.ConfigState, error)) reconciler.ServiceConfigProvider {
+// The directory reader distinguishes a refused read from a confirmed
+// empty snapshot. Only a confirmed snapshot completes the tenant list.
+func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.ConfigState, error), activeOnly bool) reconciler.ServiceConfigProvider {
 	var pkiCache *protoOperator.PKI
 	return func(gateways int32) (*reconciler.ServiceConfigs, error) {
 		if cfgDir == "" {
@@ -678,11 +682,18 @@ func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.Config
 			state, recordsRefused = records()
 			if recordsRefused == nil {
 				tenants, tids, refused = recordTenants(cfg, state)
-				// Only a read of kernel's records may delete a tenant's namespace:
-				// before the first one, the tenants they hold are simply missing.
-				// Kernel always records its reserved people tenant, so a state with
-				// no tenant is not a read yet.
-				complete = len(state.GetTenants()) > 0
+				if activeOnly {
+					// A recreated tenant can share a bootstrap name but not its immutable ID.
+					for _, t := range state.GetTenants() {
+						if pinned := cfg.GetTenantIds()[t.GetName()]; pinned != "" && pinned != t.GetTid() {
+							refused = errors.Join(refused, fmt.Errorf("tenant %q: directory and operator.yaml disagree on the tenant ID; upgrade deferred", t.GetName()))
+							break
+						}
+					}
+				}
+				// The directory reader returns nil until a complete snapshot.
+				// A non-nil empty result withdraws the last record tenant.
+				complete = state != nil && refused == nil
 			}
 		}
 		dc, err := buildDeployConfigs(cfgDir, pkiCache, tenants, tids, gateways)
@@ -701,6 +712,7 @@ func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.Config
 			Tenants:         tenants,
 			TenantIds:       tids,
 			TenantsComplete: complete,
+			ActiveOnly:      activeOnly,
 			RefusedTenants:  refused,
 			RecordsRefused:  recordsRefused,
 			Kernel:          dc.Kernel,
