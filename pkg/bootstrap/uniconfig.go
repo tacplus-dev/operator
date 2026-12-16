@@ -533,6 +533,9 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 			if err != nil {
 				return err
 			}
+			if gw := holder.GetGatewayConfig(); applied && (gw.GetExternalKeyPemRedacted() || strings.TrimSpace(gw.GetExternalKeyPem()) == "REDACTED") {
+				return fmt.Errorf("uni-config: services.gateway.external_key_pem was redacted and cannot be applied")
+			}
 			if name == "oauth" {
 				providers = holder.GetOauthConfig()
 			}
