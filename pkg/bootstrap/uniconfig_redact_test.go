@@ -89,7 +89,7 @@ func TestUniConfigRedactionPaths(t *testing.T) {
 	}
 	uc.Secrets.Crypto = string(cryptoYAML)
 	uc.Services["gateway"] += fmt.Sprintf("external_key_pem: %s\nexternal_cert_pem: %s\n# %s\n",
-		s.plant(t, "gateway-key"), s.plant(t, "gateway-cert"), s.plant(t, "gateway-comment"))
+		s.plant(t, "gateway-key"), "public-test-certificate", s.plant(t, "gateway-comment"))
 	// The kernel loader decodes this entire scalar as a base64 Key document.
 	// Use the encoded, randomly generated value as the sentinel on the wire.
 	s["kernel-key"] = base64.StdEncoding.EncodeToString([]byte("base64: " + newTestAppleKey() + "\n"))
@@ -103,9 +103,9 @@ func TestUniConfigRedactionPaths(t *testing.T) {
 			t.Fatal("ParseUniConfig refused the applied service fixture")
 		}
 		checkUniConfigOutputPaths(t, uc, data, s, false)
-		t.Run("digest_identifies_gateway_text", func(t *testing.T) {
+		t.Run("digest_identifies_public_gateway_config", func(t *testing.T) {
 			changed := proto.CloneOf(uc)
-			changed.Services["gateway"] += "# another deployment\n"
+			changed.Services["gateway"] = strings.Replace(changed.Services["gateway"], "public-test-certificate", "another-certificate", 1)
 			before, err1 := UniConfigDigest(uc)
 			after, err2 := UniConfigDigest(changed)
 			s.check(t, "UniConfigDigest/original", []byte(before))
@@ -113,7 +113,7 @@ func TestUniConfigRedactionPaths(t *testing.T) {
 			s.checkError(t, "UniConfigDigest/original", err1)
 			s.checkError(t, "UniConfigDigest/changed", err2)
 			if err1 != nil || err2 != nil || before == after {
-				t.Error("changing only gateway text must change the digest")
+				t.Error("changing the public gateway certificate must change the digest")
 			}
 		})
 	})
@@ -273,7 +273,16 @@ func checkUniConfigServiceView(t *testing.T, applied *protoOperatorV1.UniConfig,
 	for _, service := range []string{"gateway", "kernel", "myapp"} {
 		t.Run(service, func(t *testing.T) {
 			value := view.Services[service]
-			if !strings.Contains(strings.ToLower(value), "omitted") || !strings.Contains(value, service) {
+			if service == "gateway" {
+				holder, err := parseServiceConfig(serviceConfigField(service), value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gw := holder.GetGatewayConfig()
+				if gw.GetExternalCertPem() != "public-test-certificate" || gw.GetExternalKeyPem() != "REDACTED" || !gw.GetExternalKeyPemRedacted() {
+					t.Error("gateway must retain the public certificate and mark the private key redacted")
+				}
+			} else if !strings.Contains(strings.ToLower(value), "omitted") || !strings.Contains(value, service) {
 				t.Errorf("expected an omission notice naming %s", service)
 			}
 			// Isolate this service in a complete applied document. Missing
@@ -368,9 +377,7 @@ func TestUniConfigShowsTypedServiceWithoutStringLeaves(t *testing.T) {
 }
 
 func TestUniConfigGeneratedServiceRedactor(t *testing.T) {
-	// When gateway marks external_key_pem sensitive and regenerates its
-	// redactor, the probe will report true. Update the expectation then.
-	for name, want := range map[string]bool{"operator": true, "gateway": false} {
+	for name, want := range map[string]bool{"operator": true, "gateway": true} {
 		fd := serviceConfigField(name)
 		if fd == nil {
 			t.Fatalf("no Config for services.%s", name)
@@ -420,7 +427,7 @@ func TestParseUniConfigOmittedService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uc.Services = map[string]string{"gateway": "external_key_pem: private\n"}
+	uc.Services = map[string]string{"myapp": "api_password: private\n"}
 	record, err := RecordUniConfig(uc)
 	if err != nil {
 		t.Fatal(err)
@@ -429,8 +436,35 @@ func TestParseUniConfigOmittedService(t *testing.T) {
 	if _, err := ParseUniConfigRecord(data); err != nil {
 		t.Fatalf("parsing a record with an omitted service: %v", err)
 	}
-	if _, err := ParseUniConfig(data); err == nil || !strings.Contains(err.Error(), "services.gateway was omitted") {
-		t.Fatalf("applying the record: got %v, want refusal naming services.gateway", err)
+	if _, err := ParseUniConfig(data); err == nil || !strings.Contains(err.Error(), "services.myapp was omitted") {
+		t.Fatalf("applying the record: got %v, want refusal naming services.myapp", err)
+	}
+}
+
+func TestParseUniConfigRejectsRedactedGatewayKey(t *testing.T) {
+	uc, err := AssembleUniConfig(uniConfigFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc.Services["gateway"] = "external_key_pem: private\n"
+	record, err := RecordUniConfig(uc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseUniConfigRecord(mustUniConfigYAML(t, record)); err != nil {
+		t.Fatalf("reading a public gateway record: %v", err)
+	}
+	for _, fragment := range []string{
+		record.Services["gateway"],
+		"external_key_pem: REDACTED\n",
+		"external_key_pem: |\n  REDACTED\n",
+		"external_key_pem_redacted: true\n",
+		"external_key_pem: private\nexternal_key_pem_redacted: true\n",
+	} {
+		uc.Services["gateway"] = fragment
+		if _, err := ParseUniConfig(mustUniConfigYAML(t, uc)); err == nil || !strings.Contains(err.Error(), "services.gateway.external_key_pem") {
+			t.Fatalf("expected refusal naming the private key field, got %v", err)
+		}
 	}
 }
 
