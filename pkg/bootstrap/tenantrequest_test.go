@@ -37,7 +37,7 @@ func approveTestDir(t *testing.T, withOPA bool) string {
 	withRegistry(t, registryMarking([]string{"dog"}, nil))
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "operator.yaml"),
-		"namespace: schematic\n"+operatorComment+"tenants:\n  - acme\ntopology:\n  kernel_nodes: 1\n  app_services:\n    dog: 1\n")
+		"namespace: schematic\n"+operatorComment+"tenants:\n  - acme\ntenant_ids:\n  acme: acme0001\n  beta: beta0001\ntopology:\n  kernel_nodes: 1\n  app_services:\n    dog: 1\n")
 	writeTestFile(t, filepath.Join(dir, "tenants", "acme", "oauth.yaml"),
 		"providers:\n  - enable: true\n    issuer_url: https://idp.acme.example\n    client_id: acme-web\n    client_secret: s\n")
 	setupKernelYAML(t, dir, approveTestDelegates())
@@ -57,6 +57,7 @@ func approveTestDelegates() []SourceDelegate {
 		{
 			Name:               "dog",
 			TenantNamespace:    "/tenants/acme",
+			Tid:                "acme0001",
 			AuthorizedServices: []string{"dog", "stale"},
 			KubernetesServiceAccounts: []SourceKubernetesServiceAccount{{
 				KubernetesNamespace:      "schematic",
@@ -213,6 +214,7 @@ func TestApproveTenantRefusesAndChangesNothing(t *testing.T) {
 		{"existing tenant", "acme", "providers: []\n", "already a tenant"},
 		{"object name too long", strings.Repeat("b", 60), "providers: []\n", "object name"},
 		{"no request", "beta", "", "no request"},
+		{"missing tenant ID", "delta", "providers: []\n", "tenant_ids"},
 		{"unparseable request", "beta", "providers: [\n", "parsing"},
 		{"IdP claimed by another tenant", "beta",
 			"providers:\n  - enable: true\n    issuer_url: https://idp.acme.example\n    client_id: acme-web\n    client_secret: s\n",

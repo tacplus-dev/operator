@@ -81,6 +81,7 @@ type SourceDelegate struct {
 	// Name it is the delegate's key: N tenants' instances of one tenant-owned
 	// service all carry the same Name and differ only here.
 	TenantNamespace           string                           `yaml:"tenant_namespace,omitempty"`
+	Tid                       string                           `yaml:"tid,omitempty"`
 	AuthorizedServices        []string                         `yaml:"authorized_services,omitempty"`
 	KubernetesServiceAccounts []SourceKubernetesServiceAccount `yaml:"kubernetes_service_accounts,omitempty"`
 	CustomClaims              map[string]string                `yaml:"custom_claims,omitempty"`
@@ -403,6 +404,7 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 			Name:               sd.Name,
 			AuthorizedServices: authSvcs,
 			TenantNamespace:    sd.TenantNamespace,
+			Tid:                sd.Tid,
 			AuthBrokerKinds:    brokerKinds,
 			ExternalAudiences:  sd.ExternalAudiences,
 			WorkloadBroker:     sd.WorkloadBroker,
@@ -860,7 +862,17 @@ func EnsureServiceDelegates(cfgDir string, cfg *protoOperator.Config) error {
 	for _, inst := range deployed {
 		svc := inst.Service
 		required := sd.authorizedServicesFor(svc)
+		tid := cfg.GetTenantIds()[inst.Tenant]
+		if inst.Tenant != "" && inst.Tenant != deployment.PeopleTenant && inst.Tenant != deployment.RestoreTenant {
+			if err := deployment.ValidateTenantTid(inst.Tenant, tid); err != nil {
+				return fmt.Errorf("set tenant_ids before issuing delegates: %w", err)
+			}
+		}
 		if idx, ok := existing[delegateKey{svc, inst.TenantNamespace()}]; ok {
+			// Never carry a previously issued trust into a replacement namespace.
+			if tid != "" && kernelCfg.Delegates[idx].Tid != tid {
+				return fmt.Errorf("delegate %q: tenant %q changed ID, reissue the delegate", svc, inst.Tenant)
+			}
 			// Delegate exists — reconcile authorized_services to exactly what
 			// the registry justifies right now. Not an append-only log: a
 			// service whose dependency on another service goes away in a later
@@ -933,6 +945,7 @@ func newServiceDelegate(cfg *protoOperator.Config, inst ServiceInstance, require
 	return SourceDelegate{
 		Name:               inst.Service,
 		TenantNamespace:    inst.TenantNamespace(),
+		Tid:                cfg.GetTenantIds()[inst.Tenant],
 		AuthorizedServices: required,
 		KubernetesServiceAccounts: []SourceKubernetesServiceAccount{{
 			KubernetesNamespace:      instanceKubernetesNamespace(cfg, inst),

@@ -26,7 +26,8 @@ func betaOauth() *protoOauth.OAuthTenantConfig {
 // kernelState is a ConfigState holding tenant with status and, when
 // withConfig, its config entry carrying oauth.
 func kernelState(tenant string, status protoKernel.TenantStatus, withConfig bool, oauth *protoOauth.OAuthTenantConfig) *protoKernel.ConfigState {
-	state := &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{{Name: tenant, Status: status}}}
+	tid := map[string]string{"beta": "beta0001", "gamma": "gamm0001"}[tenant]
+	state := &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{{Name: tenant, Status: status, Tid: tid}}}
 	if withConfig {
 		state.TenantConfigs = []*protoKernel.TenantConfigEntry{{
 			TenantName: tenant,
@@ -223,5 +224,25 @@ func TestApproveTenantRecordsLeavesAPendingRequestAlone(t *testing.T) {
 	}
 	if after := dirFiles(t, dir); !reflect.DeepEqual(after, before) {
 		t.Errorf("config dir changed:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+func TestApproveTenantRecordsPreservesIssuedID(t *testing.T) {
+	dir := approveTestDir(t, false)
+	state := kernelState("gamma", protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, true, nil)
+	if _, err := ApproveTenantRecords(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GetTenantIds()["gamma"] != "gamm0001" {
+		t.Fatal("lost issued ID")
+	}
+	for _, d := range loadDelegates(t, filepath.Join(dir, "services", "kernel.yaml")) {
+		if d.TenantNamespace == "/tenants/gamma" && d.Tid != "gamm0001" {
+			t.Fatal("unbound approved delegate")
+		}
 	}
 }
