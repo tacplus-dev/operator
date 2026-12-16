@@ -34,6 +34,9 @@ import (
 // KernelSourceConfig is the human-editable kernel.yaml source format.
 // Per-service configs (oauth, gateway) live in separate files.
 type KernelSourceConfig struct {
+	// ClusterID is set once per installation and shared by all kernel nodes.
+	ClusterID string `yaml:"cluster_id,omitempty"`
+
 	// Token exchanger settings.
 	KeyRotationIntervalSeconds int64 `yaml:"key_rotation_interval_seconds,omitempty"`
 	DefaultTokenExpirySeconds  int64 `yaml:"default_token_expiry_seconds,omitempty"`
@@ -615,6 +618,7 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 	// NetworkConfig timeouts are assert_duration POSITIVE, so the scalar
 	// defaults have to be filled in here rather than left zero.
 	kernelConfig := &protoKernel.Config{
+		ClusterId:                  kernelCfg.ClusterID,
 		KeyRotationIntervalSeconds: kernelCfg.KeyRotationIntervalSeconds,
 		DefaultTokenExpirySeconds:  kernelCfg.DefaultTokenExpirySeconds,
 		SpiffeTrustDomain:          trustDomain,

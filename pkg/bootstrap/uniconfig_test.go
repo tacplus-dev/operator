@@ -27,6 +27,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/tacplus-dev/operator/pkg/helm"
+	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOauth "github.com/tacplus-dev/operator/tacplus/types/services/oauth"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
@@ -284,6 +285,47 @@ func TestParseUniConfigRedactsUnknownSecretKeys(t *testing.T) {
 	}
 	if strings.Count(msg, "secrets.<unnamed key>") != 2 || !strings.Contains(msg, "secrets.bogus_field") {
 		t.Fatalf("unexpected unknown fields: %v", err)
+	}
+}
+
+func TestUniConfigClusterID(t *testing.T) {
+	const id = "test-installation-01"
+	dir := uniConfigFixture(t)
+	writeTestFile(t, filepath.Join(dir, "services", "kernel.yaml"), "cluster_id: "+id+"\n")
+	uc, err := AssembleUniConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseUniConfig(mustUniConfigYAML(t, uc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := ExpandUniConfig(parsed, out); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureServiceDelegates(out, cfg); err != nil {
+		t.Fatal(err)
+	}
+	dc, err := BuildDeployConfigs(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dc.BootstrapYAMLs) != 3 {
+		t.Fatalf("got %d kernel nodes, want 3", len(dc.BootstrapYAMLs))
+	}
+	for i, data := range dc.BootstrapYAMLs {
+		cfg, err := protoKernel.ConfigFromBytes(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.GetClusterId() != id {
+			t.Errorf("kernel %d cluster_id = %q, want %q", i, cfg.GetClusterId(), id)
+		}
 	}
 }
 
