@@ -682,6 +682,15 @@ func newServiceConfigProvider(cfgDir string, records func() (*protoKernel.Config
 			state, recordsRefused = records()
 			if recordsRefused == nil {
 				tenants, tids, refused = recordTenants(cfg, state)
+				if activeOnly {
+					// A recreated tenant can share a bootstrap name but not its immutable ID.
+					for _, t := range state.GetTenants() {
+						if pinned := cfg.GetTenantIds()[t.GetName()]; pinned != "" && pinned != t.GetTid() {
+							refused = errors.Join(refused, fmt.Errorf("tenant %q: directory and operator.yaml disagree on the tenant ID; upgrade deferred", t.GetName()))
+							break
+						}
+					}
+				}
 				// The directory reader returns nil until a complete snapshot.
 				// A non-nil empty result withdraws the last record tenant.
 				complete = state != nil && refused == nil

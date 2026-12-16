@@ -29,6 +29,11 @@ func TestDirectoryLifecycle(t *testing.T) {
 	zeta := &protoKernel.TenantDirectoryEntry{Name: "zeta", Tid: "z1y2x3w4", Status: active}
 	beta := &protoKernel.TenantDirectoryEntry{Name: "beta", Tid: "b1y2x3w4", Status: active}
 	both := &protoKernel.TenantDirectorySnapshot{Ready: true, Tenants: []*protoKernel.TenantDirectoryEntry{zeta, beta}}
+	bootstrap := func(tid string) *protoKernel.TenantDirectorySnapshot {
+		return &protoKernel.TenantDirectorySnapshot{Ready: true, Tenants: []*protoKernel.TenantDirectoryEntry{
+			{Name: "acme", Tid: tid, Status: active},
+		}}
+	}
 	empty := &protoKernel.TenantDirectorySnapshot{Ready: true}
 	for index, tc := range []struct {
 		name     string
@@ -40,6 +45,8 @@ func TestDirectoryLifecycle(t *testing.T) {
 		{"cold", nil, nil, false, nil},
 		{"unavailable", nil, status.Error(codes.Unavailable, "offline"), false, nil},
 		{"incomplete", &protoKernel.TenantDirectorySnapshot{Tenants: both.Tenants}, nil, false, nil},
+		{"bootstrap ID changed", bootstrap("n1e2w3x4"), nil, false, nil},
+		{"bootstrap ID matches", bootstrap("a1b2c3d4"), nil, true, nil},
 		{"active", both, nil, true, []string{"beta", "zeta"}},
 		{"stale response with error", empty, status.Error(codes.Unavailable, "stale"), false, nil},
 		{"disconnect", &protoKernel.TenantDirectorySnapshot{}, nil, false, nil},
@@ -70,5 +77,21 @@ func TestDirectoryLifecycle(t *testing.T) {
 				t.Fatal("lost bootstrap tenant")
 			}
 		})
+	}
+}
+
+func TestLegacyRecordsSkipConfiguredTenant(t *testing.T) {
+	dir := writeDeploymentFixture(t, deploymentFixtureConfig())
+	provider := NewServiceConfigProvider(dir, func() *protoKernel.ConfigState {
+		return &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
+			{Name: "acme", Tid: "n1e2w3x4", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE},
+		}}
+	})
+	sc, err := provider(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sc.TenantsComplete || sc.RefusedTenants != nil || len(sc.Tenants) != 0 {
+		t.Fatal("legacy records no longer skip an already configured tenant")
 	}
 }
