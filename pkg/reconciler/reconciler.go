@@ -104,13 +104,11 @@ type ServiceConfigs struct {
 	// whose record has not been read yet, and deleting its namespace would
 	// delete its data.
 	TenantsComplete bool
-	// RecordsRefused, when set, says why kernel refuses this operator the
-	// read of its tenant records (PermissionDenied: its contract does not name
-	// the operator as an importer of kernel.ConfigState). No record tenant can
-	// then exist that this operator approved (approval needs the same read),
-	// so the release is applied with operator.yaml's tenants alone; but a
-	// refusal is not a read, so TenantsComplete stays false and no tenant
-	// namespace is deleted.
+	// ActiveOnly excludes suspended tenants. Absence from such a directory
+	// cannot authorize deletion of a namespace or its persistent data.
+	ActiveOnly bool
+	// A missing or refused directory allows bootstrap-only upgrades when
+	// the chart still covers every retained tenant. It never authorizes pruning.
 	RecordsRefused error
 	// Kernel is the kernel Config the chart's kernel runs with; nil means
 	// kernel's defaults (helm.Generator.WithKernelConfig).
@@ -126,6 +124,8 @@ type ServiceConfigProvider func(gateways int32) (*ServiceConfigs, error)
 
 // Reconciler manages the schematic Helm release inside the cluster.
 type Reconciler struct {
+	// TenantChanges wakes the existing loop on a kernel directory update.
+	TenantChanges <-chan struct{}
 	// ServiceSecrets is populated only when startup loaded a fleet UniConfig.
 	ServiceSecrets helm.ServiceSecrets
 	cfg            *protoOperator.Config
@@ -259,13 +259,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				r.log.Info("operator self-upgrade initiated, waiting for restart")
 				continue
 			}
-			if err := r.reconcile(ctx); err != nil {
-				r.log.Error("auto-upgrade reconcile failed", zap.Error(err))
-			}
+		case <-r.TenantChanges:
 		case <-ticker.C:
-			if err := r.reconcile(ctx); err != nil {
-				r.log.Error("reconcile failed", zap.Error(err))
-			}
+		}
+		if err := r.reconcile(ctx); err != nil {
+			r.log.Error("reconcile failed", zap.Error(err))
 		}
 	}
 }
@@ -373,12 +371,18 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 	// The chart installs into the tenant namespaces, so they must exist first.
 	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
 	r.noteRecordsRefused(sc)
-	if err := r.syncTenantNamespaces(ctx, chartCfg, prune); err != nil {
+	covered, err := r.syncTenantNamespaces(ctx, chartCfg, prune)
+	if err != nil {
 		return fmt.Errorf("syncing tenant namespaces: %w", err)
 	}
 
+	tenantsRead = tenantsRead && covered
 	if err := r.apply(ctx, charts, svcValues, tenantsRead); err != nil {
 		return fmt.Errorf("applying charts: %w", err)
+	}
+
+	if !tenantsRead {
+		return nil
 	}
 
 	// The claims of a StatefulSet scaled away are kept, never deleted (#54).
@@ -465,9 +469,9 @@ func countSchedulableNodes(nodes []corev1.Node) (int, bool) {
 // tenantsRead: a running release may be upgraded. Until kernel's records are
 // read the chart lists operator.yaml's tenants alone, and a running release is
 // left as it is rather than lose the record tenants' instances (applyRelease);
-// when kernel refuses the read there are no such instances to lose.
+// a legacy refusal also requires coverage from syncTenantNamespaces.
 func RecordsGates(hasProvider bool, sc *ServiceConfigs) (prune, tenantsRead bool) {
-	prune = !hasProvider || (sc != nil && sc.TenantsComplete)
+	prune = !hasProvider || (sc != nil && sc.TenantsComplete && !sc.ActiveOnly)
 	tenantsRead = !hasProvider || sc == nil || sc.TenantsComplete || sc.RecordsRefused != nil
 	return prune, tenantsRead
 }
@@ -481,7 +485,7 @@ func (r *Reconciler) noteRecordsRefused(sc *ServiceConfigs) {
 	}
 	switch {
 	case refused != nil && !r.recordsRefused:
-		r.log.Warn("kernel refuses this operator's read of its tenant records; rendering operator.yaml's tenants alone and applying",
+		r.log.Warn("kernel refuses this operator's read of its tenant records; checking bootstrap tenant coverage",
 			zap.Error(refused))
 	case refused == nil && r.recordsRefused:
 		r.log.Info("kernel no longer refuses this operator's read of its tenant records")

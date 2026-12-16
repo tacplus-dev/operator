@@ -1544,3 +1544,30 @@ func TestReplaceStuckOldRevisionPodsDeletesOnePodPerCall(t *testing.T) {
 		t.Fatalf("remaining pods = %v, want exactly one of the two stuck pods deleted", got)
 	}
 }
+
+// A notification arriving during the first pass must reach the same loop
+// before the next periodic reconciliation, even for a digest-pinned fleet.
+func TestDirectoryChangeWakesReconciler(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cfg := tenantNamespaceTestConfig()
+	cfg.ImageDigests = map[string]string{"kernel": "sha256:" + strings.Repeat("11", 32)}
+	changes := make(chan struct{}, 1)
+	calls := 0
+	r := Reconciler{cfg: cfg, log: zap.NewNop(), checker: &upgrade.Checker{}, TenantChanges: changes}
+	r.configProvider = func(int32) (*ServiceConfigs, error) {
+		calls++
+		if calls == 1 {
+			changes <- struct{}{}
+		} else {
+			cancel()
+		}
+		return nil, errors.New("stop before chart generation")
+	}
+	if err := r.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("got %d passes and %v", calls, ctx.Err())
+	}
+}

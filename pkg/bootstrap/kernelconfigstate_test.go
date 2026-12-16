@@ -10,7 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/tacplus-dev/operator/tacplus/s2sm/state/services/config_state"
+	"github.com/tacplus-dev/operator/tacplus/s2sm/state/services/tenant_directory_state"
 	grpcconfig_pb "github.com/tacplus-dev/operator/tacplus/types/sys/grpcconfig"
 )
 
@@ -19,10 +19,10 @@ import (
 // operator read kernel's records.
 func TestKernelConfigStateBeforeKernelYieldsNoRecordTenants(t *testing.T) {
 	k := &kernelConfigState{}
-	if got := k.Proto(); got != nil {
-		t.Fatalf("Proto() before the state client exists = %v, want nil", got)
+	if got, err := k.Records(); got != nil || err != nil {
+		t.Fatalf("Records() before the state client exists = %v, want nil", got)
 	}
-	sc, err := NewServiceConfigProvider(recordTenantsTestDir(t), k.Proto)(0)
+	sc, err := newServiceConfigProvider(recordTenantsTestDir(t), k.Records, true)(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +59,8 @@ func TestStartKernelConfigStateDoesNotBlockOnKernel(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := k.Proto(); got != nil {
-		t.Fatalf("Proto() with no kernel reachable = %v, want nil", got)
+	if got, err := k.Records(); got != nil || err != nil {
+		t.Fatalf("Records() with no kernel reachable = %v, want nil", got)
 	}
 }
 
@@ -98,8 +98,8 @@ func TestWriteOperatorBootstrapConfigAtTheChassisPath(t *testing.T) {
 // again until one succeeds, and its state client is then the one read.
 func TestKernelConfigStateRetriesTheBringUpUntilItSucceeds(t *testing.T) {
 	var attempts atomic.Int32
-	want := new(config_state.StateClient)
-	k := retryKernelConfigState(func() (*config_state.StateClient, error) {
+	want := stoppedDirectoryClient(t)
+	k := retryKernelConfigState(func() (*tenant_directory_state.StateClient, error) {
 		if attempts.Add(1) < 3 {
 			return nil, errors.New("kernel unreachable")
 		}

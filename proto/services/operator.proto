@@ -9,7 +9,7 @@
 //   - Carrying cluster-level bootstrap material (root_cred_pairs, cluster_oauth)
 //     in operator.yaml and rendering it into kernel's and oauth's Helm-deployed
 //     config at deploy time.
-//   - Reading kernel's tenant records (state import of kernel.ConfigState) and
+//   - Reading kernel's tenant records (state import of kernel.TenantDirectoryState) and
 //     rendering the per-tenant services and kernel delegates of every ACTIVE
 //     record tenant. It never writes tenant records.
 // Operator is typically managed by a CI pipeline holding K8s credentials.
@@ -33,7 +33,7 @@ import "common/credentials.proto";
 import "services/oauth.proto";
 
 option (spec.grpc_s2s_client) = {service: "kernel.Mint"};
-option (spec.state_imports) = {source: "kernel.ConfigState"};
+option (spec.state_imports) = {source: "kernel.TenantDirectoryState"};
 
 // OperatorMode controls how the operator runs.
 enum OperatorMode {
