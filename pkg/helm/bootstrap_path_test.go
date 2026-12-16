@@ -12,10 +12,6 @@ import (
 // the fixed /etc/tacplus/bootstrap.yaml, never BOOTSTRAP_CONFIG (tacplus#262):
 // every service container has its own bootstrap there, the per-replica config
 // a Deployment mounts or the file a StatefulSet's config-select copies.
-//
-// BOOTSTRAP_CONFIG is set only where an image the fleet builds still reads it
-// (bootstrapEnvReaders), and names the same file: no other pod carries env no
-// image reads (#17).
 func TestEveryServiceReadsItsBootstrapAtTheFixedPath(t *testing.T) {
 	cfg := deploymentConfig("prod")
 	cfg.Topology.MessagingNodes, cfg.Topology.MailboxNodes = 1, 1
@@ -41,20 +37,9 @@ func TestEveryServiceReadsItsBootstrapAtTheFixedPath(t *testing.T) {
 			t.Errorf("%s: %s is %s:%s, want its own bootstrap %s:%s", where, bootstrapConfigPath, vol, file, wantVol, wantFile)
 		}
 		seen[svc] = true
-		var env string
 		for _, e := range c.Env {
 			if e.Name == "BOOTSTRAP_CONFIG" {
-				env = e.Value
-			}
-		}
-		switch {
-		case env == "" && bootstrapEnvReaders[svc]:
-			t.Errorf("%s sets no BOOTSTRAP_CONFIG, which its image reads", where)
-		case env != "" && !bootstrapEnvReaders[svc]:
-			t.Errorf("%s sets BOOTSTRAP_CONFIG %s, which no image the fleet builds reads", where, env)
-		case env != "":
-			if v, f, ok := mountedFile(c.VolumeMounts, env); !ok || v != wantVol || f != wantFile {
-				t.Errorf("%s: BOOTSTRAP_CONFIG %s is %s:%s (on a volume: %v), want its bootstrap %s:%s", where, env, v, f, ok, wantVol, wantFile)
+				t.Errorf("%s sets BOOTSTRAP_CONFIG despite its fixed bootstrap mount", where)
 			}
 		}
 	}
@@ -67,9 +52,6 @@ func TestEveryServiceReadsItsBootstrapAtTheFixedPath(t *testing.T) {
 		}
 	}
 }
-
-// OPA still reads its policies from the file named by BOOTSTRAP_CONFIG.
-var bootstrapEnvReaders = map[string]bool{"opa": true}
 
 // mountedFile is the volume and the file in it that file is in the container
 // with mounts: a subPath mount of the file itself, or a file under a mounted

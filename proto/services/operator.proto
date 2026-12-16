@@ -491,4 +491,32 @@ message Config {
   // the chart only names it (#3). Unset: the cluster's default class, which is
   // zonal; fine for a dev cluster, not for one whose durability counts.
   string redo_storage_class = 29 [(spec.assert_max_size) = 253];
+
+  // local_images selects locally built images, <value>/schematic/<service>:local,
+  // in place of the released ghcr.io/tacplus-dev/<service>:<tag>, and pulls
+  // them Always. A value containing '/' or ':' is a registry prefix:
+  // "localhost:5001" renders localhost:5001/schematic/<service>:local. Any
+  // other non-empty value renders schematic/<service>:local, for a cluster
+  // that shares the builder's image store. A digest in image_digests replaces
+  // the :local tag as it does a release tag.
+  //
+  // This field is the only source of the setting: the chart generator reads
+  // no environment variable for it, so one document renders the same images
+  // in a local shell and in a pod (#17). Whatever assembles the document sets
+  // it. Unset: released images.
+  string local_images = 30 [(spec.assert_max_size) = 255];
+
+  // The only source of JVM heap and Go soft memory limits in workload pods.
+  RuntimeMemory runtime_memory = 31;
+}
+
+// All sizes are in MiB. Zero leaves that runtime limit unset. The initial
+// JVM heap applies to each configured Java heap and may not exceed it.
+message RuntimeMemory {
+  uint32 java_initial_mib = 1;
+  uint32 kernel_heap_mib = 2;
+  uint32 eventbus_heap_mib = 3;
+  uint32 stratum_heap_mib = 4;
+  uint32 redo_limit_mib = 5;
+  uint32 blobstore_limit_mib = 6;
 }

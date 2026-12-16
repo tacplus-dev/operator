@@ -3,6 +3,7 @@ module github.com/tacplus-dev/operator
 go 1.27.5
 
 require (
+	github.com/distribution/reference v0.6.0
 	github.com/dsnet/compress v0.0.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/hashicorp/go-multierror v1.1.1

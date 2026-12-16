@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -19,6 +20,14 @@ import (
 // into the config directory (--dir, empty or an earlier expansion, or a private
 // temporary one) before the command runs.
 var uniConfigSource string
+
+// homeDir is --home: where the process and the helm SDK keep what they keep
+// under a home (HOME, HELM_CACHE_HOME, HELM_CONFIG_HOME, HELM_DATA_HOME), for a
+// pod whose root filesystem is read-only. A flag the operator chart passes, not
+// environment it sets: a pod's env carries nothing the uni-config does not say
+// (#17).
+var homeDir string
+
 var loadedUniConfig []byte
 
 var uniConfigTempDir string
@@ -30,6 +39,7 @@ var (
 
 func init() {
 	rootCmd.PersistentFlags().StringVar(&uniConfigSource, "uni-config", "", "run from this uni-config (a file, or - for stdin) instead of a config directory")
+	rootCmd.PersistentFlags().StringVar(&homeDir, "home", "", "keep the process's and the helm SDK's home directories under this directory")
 	rootCmd.PersistentPreRunE = expandUniConfigFlag
 
 	rootCmd.AddCommand(validateCmd)
@@ -44,15 +54,54 @@ func init() {
 	uniConfigAssembleCmd.Flags().StringArrayVar(&assembleSecretEnv, "secret-from-env", nil, "set a secrets field from an environment variable, as <field>=<VARIABLE>, e.g. oauth_apple_signin_key_p8=FLEET_APPLE_KEY_P8 (repeatable)")
 }
 
+// setHome points HOME and the helm SDK's homes under dir.
+func setHome(dir string) error {
+	for name, sub := range map[string]string{
+		"HOME":             "",
+		"HELM_CACHE_HOME":  "helm/cache",
+		"HELM_CONFIG_HOME": "helm/config",
+		"HELM_DATA_HOME":   "helm/data",
+	} {
+		if err := os.Setenv(name, filepath.Join(dir, sub)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inClusterStartup reports whether cmd is the operator itself (no subcommand)
+// starting in a pod. The pod is told by the API server address the kubelet
+// gives every container, which is what rest.InClusterConfig goes by: the
+// chart's pod sets no variable of its own (#17).
+func inClusterStartup(cmd *cobra.Command) bool {
+	return !cmd.HasParent() && os.Getenv("KUBERNETES_SERVICE_HOST") != "" && os.Getenv("KUBERNETES_SERVICE_PORT") != ""
+}
+
 // expandUniConfigFlag expands --uni-config, when set, into the config
 // directory every command reads.
 func expandUniConfigFlag(cmd *cobra.Command, args []string) error {
+	if homeDir != "" {
+		if err := setHome(homeDir); err != nil {
+			return err
+		}
+	}
 	if uniConfigSource == "" {
 		return nil
 	}
 	data, err := readUniConfigSource(uniConfigSource, cmd.InOrStdin())
 	if err != nil {
 		return fmt.Errorf("reading the uni-config: %w", err)
+	}
+	// The operator itself starting in a pod runs from its mounted document:
+	// the deployment must build before anything is expanded, as it must on the
+	// Secret path (useUniConfigSecret). Everything else only parses: a local
+	// run's document need not be a pinned deployment, validate checks its own
+	// argument, and the other subcommands work on documents that need not
+	// deploy.
+	if inClusterStartup(cmd) {
+		if err := ValidateUniConfig(data); err != nil {
+			return err
+		}
 	}
 	uc, err := ParseUniConfig(data)
 	if err != nil {

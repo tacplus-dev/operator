@@ -289,6 +289,25 @@ func Issuer(cfg *protoOperator.Config) string {
 
 // ValidateConfig checks that cfg is internally consistent for deployment.
 func ValidateConfig(cfg *protoOperator.Config) error {
+	// Leave room under the service container limits for non-heap memory.
+	m := cfg.GetRuntimeMemory()
+	for _, b := range []struct {
+		field                string
+		size, limit, initial uint32
+	}{
+		{"kernel_heap_mib", m.GetKernelHeapMib(), 1024, m.GetJavaInitialMib()},
+		{"eventbus_heap_mib", m.GetEventbusHeapMib(), 2048, m.GetJavaInitialMib()},
+		{"stratum_heap_mib", m.GetStratumHeapMib(), 2048, m.GetJavaInitialMib()},
+		{"redo_limit_mib", m.GetRedoLimitMib(), 512, 0},
+		{"blobstore_limit_mib", m.GetBlobstoreLimitMib(), 512, 0},
+	} {
+		if b.size >= b.limit {
+			return fmt.Errorf("runtime_memory.%s must be below the container limit of %d MiB", b.field, b.limit)
+		}
+		if b.size > 0 && b.initial > b.size {
+			return fmt.Errorf("runtime_memory.java_initial_mib exceeds %s", b.field)
+		}
+	}
 	if cfg.Fqdn == "" {
 		return fmt.Errorf("fqdn is required — run 'schematic-operator init cluster --fqdn <fqdn>'")
 	}

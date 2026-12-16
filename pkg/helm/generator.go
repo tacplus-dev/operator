@@ -34,6 +34,8 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/distribution/reference"
+
 	"github.com/tacplus-dev/operator/pkg/deployment"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
@@ -112,7 +114,8 @@ type Generator struct {
 	// kernel is the kernel Config the chart's kernel runs with, for what the
 	// chart must agree with it on (its member port, KernelMemberPort). May be nil,
 	// which means kernel's defaults.
-	kernel *protoKernel.Config
+	kernel          *protoKernel.Config
+	secretChecksums map[string]string
 }
 
 // WithKernelConfig returns a copy of g that renders for kernel's Config k.
@@ -179,6 +182,13 @@ func (g *Generator) checkPinnedTenants(cfg *protoOperator.Config, topo *protoOpe
 func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools bool) (*Charts, error) {
 	topo := effectiveTopology(cfg, nodeCount)
 
+	// Check the prefix as part of an image repository, before interpolation
+	// into the chart. A registry may include a port but never a tag or URL.
+	if prefix := cfg.GetLocalImages(); prefix != "" {
+		if _, err := reference.WithName(prefix + "/schematic/kernel"); err != nil || len(prefix) > reference.RepositoryNameTotalLengthMax {
+			return nil, fmt.Errorf("local_images must be a valid registry prefix or shared image store selector")
+		}
+	}
 	if err := deployment.Validate(cfg); err != nil {
 		return nil, err
 	}
@@ -462,19 +472,15 @@ const (
 	blobstorePeerPort  = 8081
 )
 
-// blobstorePeersEnv renders BLOBSTORE_PEERS: the peer-listener address of EVERY
-// replica, this pod's own included, from the StatefulSet's stable per-pod DNS.
+// BlobstorePeers is blobstore's Config.peers: the peer-listener address of
+// EVERY replica, this pod's own included, from the StatefulSet's stable per-pod
+// DNS.
 //
-// The service picks itself out of the list by hostname and treats the remainder as
-// its peer, so the list is deliberately complete rather than per-pod — which is
-// what lets one env value serve both pods and one ConfigMap serve the StatefulSet.
-//
-// Delivered by env: peer wiring is deployment topology the operator already
-// knows, and a second typed config path for it would only let the two disagree.
-func blobstorePeersEnv(ns string, replicas int32) string {
-	if replicas <= 0 {
-		return ""
-	}
+// The service picks itself out of the list by hostname and treats the remainder
+// as its peer, so the list is deliberately complete rather than per-pod, which
+// is what lets one config serve both pods. It is blobstore's typed Config, the
+// only path for it (blobstore#10; the uni-config, #17): no env var carries it.
+func BlobstorePeers(ns string, replicas int32) []string {
 	var peers []string
 	for i := int32(0); i < replicas; i++ {
 		// <pod>.<headless service>:<peer port>. A StatefulSet's pods are
@@ -482,7 +488,7 @@ func blobstorePeersEnv(ns string, replicas int32) string {
 		// the blobstore0 form a Deployment uses.
 		peers = append(peers, fmt.Sprintf("%s:%d", deployment.ServiceHost(fmt.Sprintf("blobstore-%d.blobstore", i), ns), blobstorePeerPort))
 	}
-	return fmt.Sprintf("        - name: BLOBSTORE_PEERS\n          value: %q\n", strings.Join(peers, ","))
+	return peers
 }
 
 // appServiceNames returns the application's service names in sorted order, so
@@ -513,8 +519,8 @@ type secretField struct {
 	// Key is both the key in the Kubernetes Secret and the protobuf field name.
 	Key string `json:"key"`
 	// GitLabVariable is the GitLab CI/CD variable the deployment pipeline writes
-	// into Key (D25: GitLab variable -> pipeline -> k8s Secret). The operator
-	// never holds the value: it is not in crypto.yaml, helm values or the chart,
+	// into Key (D25: GitLab variable -> pipeline -> k8s Secret). The legacy pipeline
+	// supplies the value outside crypto.yaml, Helm values and the chart,
 	// and the chart only references the Secret. The pipeline learns this mapping
 	// from the manifest pipelineSecretsConfigMap publishes.
 	GitLabVariable string `json:"gitlabVariable"`
@@ -532,12 +538,6 @@ type serviceSpec struct {
 	HasServiceConfig bool
 	HasHazelcast     bool
 	ListenPort       int32 // gRPC listen port: 5000 for Java (kernel), 8443 for Rust/Tacplus
-	// BootstrapEnv sets BOOTSTRAP_CONFIG for OPA, whose main.go reads its
-	// policies from that file alongside the generated chassis' fixed path.
-	BootstrapEnv bool
-	// ExtraEnvVars, if non-empty, is appended to the env block in the Deployment.
-	// Each entry should be a fully-formed YAML env var block (name + value lines).
-	ExtraEnvVars string
 	// ExtraPort, if non-zero, adds an additional named port to the ClusterIP Service.
 	// ExtraPortName is the port name used in the Service spec (required when ExtraPort != 0).
 	ExtraPort     int32
@@ -597,7 +597,8 @@ type serviceSpec struct {
 	// decides whether the pod's own bootstrap config is packaged as a Secret
 	// rather than a ConfigMap. The seed copy exists either way.
 	//
-	// The pipeline owns the Secret. Its values stay out of the seed, Helm
+	// The pipeline writes the Secret in legacy mode. With UniConfig the
+	// operator writes it. Its values stay out of the seed, Helm
 	// values and chart (D25).
 	SecretFields []secretField
 	// KernelBootstrap marks kernel, whose bootstrap is a kernel.Config, not
@@ -656,12 +657,12 @@ type serviceSpec struct {
 	MemLimit   string
 	CpuRequest string
 	CpuLimit   string
-	// JavaHeap, if non-empty, emits `JDK_JAVA_OPTIONS=-Xmx<heap> -Xms<heap>`.
+	// JavaHeap, in MiB, emits -Xmx when non-zero. JavaHeapMin optionally adds -Xms.
 	// Tells the JVM what max heap to use. Independent of MemLimit; should be
 	// set lower than MemLimit to leave room for non-heap memory (metaspace,
 	// direct buffers, code cache, threads).
-	JavaHeap string
-	// JavaHeapMin, if non-empty, sets -Xms independently of -Xmx.
+	JavaHeap uint32
+	// JavaHeapMin, in MiB, if non-zero, sets -Xms independently of -Xmx.
 	//
 	// Xms == Xmx is a latency choice for a service with a large steady-state
 	// heap: it pre-commits and avoids growth pauses. For a service that is
@@ -669,12 +670,12 @@ type serviceSpec struct {
 	// to another pod, and RSS then reports the reservation rather than the live
 	// set, which makes the heap look "used" when measuring. Kernel showed
 	// 1175Mi RSS against -Xms1g while doing almost nothing.
-	JavaHeapMin string
-	// GoMemLimit, if non-empty, sets the GOMEMLIMIT env var (Go 1.19+) — Go's
+	JavaHeapMin uint32
+	// GoMemLimit, in MiB, if non-zero, sets the GOMEMLIMIT env var (Go 1.19+) — Go's
 	// soft memory target. Set lower than MemLimit (commonly ~80%) so Go's GC
 	// triggers before the kernel OOM-killer fires. Same role as JavaHeap for
 	// the Go runtime.
-	GoMemLimit string
+	GoMemLimit uint32
 }
 
 type serviceAccountTokenProjection struct {
@@ -1058,19 +1059,15 @@ const serviceLinksOffLine = "      enableServiceLinks: false\n"
 
 // envLines renders the container's env block, every variable from a
 // uni-config field or on TestEveryPodEnvVarTracesToTheUniConfig's "not yet"
-// list, or nothing when it has none. bootstrapFile is where the pod's
-// bootstrap is mounted besides bootstrapConfigPath (BootstrapEnv).
+// list, or nothing when it has none.
 //
 // No downward-API variable (NODE_NAME, POD_NAME): a chassis generated since
 // tacplus#1061 takes its identity from its bootstrap's instance_id and
 // advertise_host (BootstrapPods), and reads neither SERVICE_ADVERTISE_HOST nor
 // HOSTNAME, so the chart sets neither (#17). HOSTNAME is the kubelet's, the
 // pod's hostname, which kernel, stratum and eventbus read as their pod name.
-func envLines(svc serviceSpec, bootstrapFile string) string {
+func envLines(svc serviceSpec) string {
 	var b strings.Builder
-	if svc.BootstrapEnv {
-		b.WriteString(fmt.Sprintf("        - name: BOOTSTRAP_CONFIG\n          value: %s\n", bootstrapFile))
-	}
 	b.WriteString(javaOptsEnv(svc))
 	b.WriteString(goMemLimitEnv(svc))
 	if svc.WebAppHostPath != "" {
@@ -1079,7 +1076,6 @@ func envLines(svc serviceSpec, bootstrapFile string) string {
 		// The host directory is bind-mounted via hostPath.
 		b.WriteString("        - name: WEB_ROOT\n          value: /web/app\n")
 	}
-	b.WriteString(svc.ExtraEnvVars)
 	if b.Len() == 0 {
 		return ""
 	}
@@ -1092,23 +1088,23 @@ func envLines(svc serviceSpec, bootstrapFile string) string {
 // is not set. UseContainerSupport is the default on modern JDKs but set
 // explicitly for safety.
 func javaOptsEnv(svc serviceSpec) string {
-	if svc.JavaHeap == "" {
+	if svc.JavaHeap == 0 {
 		return ""
 	}
-	min := svc.JavaHeapMin
-	if min == "" {
-		min = svc.JavaHeap
+	opts := fmt.Sprintf("-Xmx%dm", svc.JavaHeap)
+	if svc.JavaHeapMin > 0 {
+		opts += fmt.Sprintf(" -Xms%dm", svc.JavaHeapMin)
 	}
-	return fmt.Sprintf("        - name: JDK_JAVA_OPTIONS\n          value: \"-Xmx%s -Xms%s -XX:+UseContainerSupport\"\n", svc.JavaHeap, min)
+	return fmt.Sprintf("        - name: JDK_JAVA_OPTIONS\n          value: \"%s -XX:+UseContainerSupport\"\n", opts)
 }
 
 // goMemLimitEnv returns a YAML env-var snippet that sets GOMEMLIMIT for Go
 // services. Empty string if GoMemLimit is not set.
 func goMemLimitEnv(svc serviceSpec) string {
-	if svc.GoMemLimit == "" {
+	if svc.GoMemLimit == 0 {
 		return ""
 	}
-	return fmt.Sprintf("        - name: GOMEMLIMIT\n          value: \"%s\"\n", svc.GoMemLimit)
+	return fmt.Sprintf("        - name: GOMEMLIMIT\n          value: \"%dMiB\"\n", svc.GoMemLimit)
 }
 
 func falsePtr() *bool {
@@ -1197,13 +1193,15 @@ func (g *Generator) imageRef(cfg *protoOperator.Config, svc string) string {
 // cfg.image_digests for proj replaces the tag: <repository>@<digest>.
 func (g *Generator) imageRefProj(cfg *protoOperator.Config, proj, svc string) string {
 	var repo, tag string
-	// Local-images mode (SCHEMATIC_LOCAL_IMAGES): reference locally-built images
+	// Local-images mode (cfg.local_images): reference locally-built images
 	// (schematic/<proj>:local) instead of the released images. Used for local
 	// docker-desktop clusters where k8s shares the docker daemon, so
-	// IfNotPresent resolves the local tag without a registry.
-	if v := os.Getenv("SCHEMATIC_LOCAL_IMAGES"); v != "" {
+	// IfNotPresent resolves the local tag without a registry. The config is its
+	// only source, never the environment: one uni-config renders the same
+	// images in a local shell and in a pod (#17).
+	if v := cfg.GetLocalImages(); v != "" {
 		// A value containing a host (slash/colon) is a registry prefix, e.g.
-		// SCHEMATIC_LOCAL_IMAGES=localhost:5001 -> localhost:5001/schematic/<proj>:local.
+		// local_images: localhost:5001 -> localhost:5001/schematic/<proj>:local.
 		// Any other non-empty value uses the bare local tag (shared image store).
 		if strings.ContainsAny(v, "/:") {
 			repo = fmt.Sprintf("%s/schematic/%s", v, proj)
@@ -1234,7 +1232,7 @@ func (g *Generator) resolveTag(proj, svc string) string {
 
 func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperator.Topology) []serviceSpec {
 	opt := cfg.GetOptionalServices()
-	platformNS := deployment.PlatformNamespace(cfg)
+	memory := cfg.GetRuntimeMemory()
 	// tenantNamespace is where one tenant's instance runs: its own namespace in
 	// a deployment, the one namespace otherwise (rendered from values.yaml).
 	tenantNamespace := func(tenant string) string {
@@ -1276,15 +1274,15 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 					IncludeNamespace:  true,
 				},
 			},
-			MemRequest: "384Mi", MemLimit: "1Gi", CpuRequest: "250m", JavaHeap: "512m", JavaHeapMin: "128m"},
+			MemRequest: "384Mi", MemLimit: "1Gi", CpuRequest: "250m", JavaHeap: memory.GetKernelHeapMib(), JavaHeapMin: memory.GetJavaInitialMib()},
 		withKernelServiceAuth(serviceSpec{Name: "eventbus", Replicas: topo.EventbusNodes, Image: g.imageRef(cfg, "eventbus"), HasGRPC: true, HasPVC: true, Storage: "4Gi", ListenPort: 8443,
 			// Measured 2026-09-19 on the live fleet: ~30m steady. 250m reserved
 			// 8x what it used and, with three fleets' worth of 250m Java pods,
 			// left the 2-vCPU nodes at 99% requested while 6% busy.
-			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "100m", JavaHeap: "1g", JavaHeapMin: "128m"}),
+			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "100m", JavaHeap: memory.GetEventbusHeapMib(), JavaHeapMin: memory.GetJavaInitialMib()}),
 		withKernelServiceAuth(serviceSpec{Name: "gateway", Replicas: topo.GatewayNodes, Image: g.imageRef(cfg, "gateway"), HasGRPC: true, ListenPort: 8443, ConfigHasKeyMaterial: true,
 			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "100m"}),
-		withKernelServiceAuth(serviceSpec{Name: "opa", Replicas: topo.OpaNodes, Image: g.imageRef(cfg, "opa"), HasGRPC: true, ListenPort: 8443, BootstrapEnv: true,
+		withKernelServiceAuth(serviceSpec{Name: "opa", Replicas: topo.OpaNodes, Image: g.imageRef(cfg, "opa"), HasGRPC: true, ListenPort: 8443,
 			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m"}),
 	}
 
@@ -1312,7 +1310,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			HasGRPC: true, HasHazelcast: true, ListenPort: 8443, IsStatefulSet: true,
 			ZoneSpread: true, LongStartup: true,
 			// Measured 2026-09-19 on the live fleet: ~10m steady per replica.
-			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "50m", JavaHeap: "1g", JavaHeapMin: "128m"}))
+			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "50m", JavaHeap: memory.GetStratumHeapMib(), JavaHeapMin: memory.GetJavaInitialMib()}))
 	}
 
 	// redo: Stratum's durability (decisions/stratum-per-tenant-2026-10-25.md in
@@ -1337,7 +1335,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 		HasGRPC: true, ListenPort: 8443, IsStatefulSet: true,
 		HasPVC: true, Storage: "10Gi", StorageClass: cfg.GetRedoStorageClass(), DataMountPath: RedoDataDir,
 		// Measured nowhere yet: sized like the other small Go services.
-		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: "400MiB",
+		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: memory.GetRedoLimitMib(),
 	}))
 
 	// OAuth (OAuth2/OIDC broker) — always enabled.
@@ -1345,7 +1343,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m",
 		// oauth reads its Apple signing key from oauth.Secrets at SECRETS_PATH.
 		SecretFields: []secretField{{
-			Key:            "apple_signin_key_p8",
+			Key:            appleKey,
 			GitLabVariable: "APPLE_SIGNIN_KEY_P8",
 		}}}))
 
@@ -1370,11 +1368,9 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	if opt.GetMailbox() && topo.GetMailboxNodes() > 0 {
 		svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "mailbox", Replicas: topo.MailboxNodes, Image: g.imageRef(cfg, "mailbox"), HasGRPC: true, ListenPort: 8443,
 			MemRequest: "64Mi", MemLimit: "256Mi", CpuRequest: "25m",
-			// mailbox.Secrets is delivered at SECRETS_PATH. Mailbox main still
-			// reads only its env, so its Gmail key needs mailbox to read that
-			// file (PROPOSALS.md).
+			// mailbox.Secrets is delivered at SECRETS_PATH.
 			SecretFields: []secretField{{
-				Key:            "gmail_service_account_json",
+				Key:            mailboxKey,
 				GitLabVariable: "CREW_MAIL_SA_KEY_JSON",
 			}}}))
 	}
@@ -1408,12 +1404,11 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 				{Name: "bytes", Port: blobstoreBytesPort},
 				{Name: "peer", Port: blobstorePeerPort},
 			},
-			ExtraEnvVars: blobstorePeersEnv(platformNS, topo.BlobstoreNodes),
 			// Measured nowhere yet: this service streams bytes through a 64 KiB
 			// buffer and holds no working set, so its memory is the Go runtime plus
 			// one buffer per in-flight upload. Sized like the other small Go
 			// services until a live cluster says otherwise.
-			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: "400MiB",
+			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: memory.GetBlobstoreLimitMib(),
 		}))
 	}
 
@@ -1744,7 +1739,7 @@ func (g *Generator) addValuesYAML(charts *Charts, cfg *protoOperator.Config, top
 	if err := valuesTmpl.Execute(&buf, map[string]any{
 		"Namespace":         ns,
 		"Services":          svcs,
-		"Dev":               cfg.Dev || os.Getenv("SCHEMATIC_LOCAL_IMAGES") != "",
+		"Dev":               cfg.Dev || cfg.GetLocalImages() != "",
 		"PerReplicaConfigs": perReplica,
 	}); err != nil {
 		return fmt.Errorf("rendering values.yaml: %w", err)
@@ -2079,9 +2074,7 @@ const secretsPath = "/etc/tacplus/secrets.yaml"
 
 // bootstrapConfigPathMount mounts a pod's bootstrap, file in volume, at
 // bootstrapConfigPath too, where every chassis generated since tacplus#262
-// reads it (#78). The pod's other mount of the file (/data/bootstrap.yaml,
-// /bootstrap/bootstrap.yaml) stays for the images that still read
-// BOOTSTRAP_CONFIG (serviceSpec.BootstrapEnv) (#17).
+// reads it (#78). OPA uses this mount for its fallback policies too (#17).
 func bootstrapConfigPathMount(volume, file string) string {
 	return fmt.Sprintf(`        - name: %s
           mountPath: %s
@@ -2089,7 +2082,7 @@ func bootstrapConfigPathMount(volume, file string) string {
 `, volume, bootstrapConfigPath, file)
 }
 
-// Each replica reads the same pipeline-written Secret.
+// Each replica reads the same service Secret.
 func pipelineSecretName(svc serviceSpec) string {
 	return svc.Name + "-pipeline-secrets"
 }
@@ -2628,6 +2621,7 @@ spec:
 			ssBuf.WriteString(fmt.Sprintf(`        checksum/config-%d: {{ %s | sha256sum | quote }}
 `, i, valuesRef(configValueKey(svc, i), "config")))
 		}
+		ssBuf.WriteString(g.secretChecksums[pipelineSecretName(svc)])
 		ssBuf.WriteString("    spec:\n" + serviceLinksOffLine)
 		ssBuf.WriteString(imagePullSecretsLines(svc))
 		ssBuf.WriteString(podServiceAccountLines(svc))
@@ -2660,7 +2654,7 @@ spec:
         image: {{ %s }}
         imagePullPolicy: {{ .Values.global.imagePullPolicy }}
 `, svc.Name, valuesRef(svc.Name, "image")))
-		ssBuf.WriteString(envLines(svc, "/bootstrap/bootstrap.yaml"))
+		ssBuf.WriteString(envLines(svc))
 		ssBuf.WriteString(fmt.Sprintf(`        ports:
         - containerPort: %d
           name: grpc
@@ -2775,6 +2769,7 @@ spec:
       annotations:
         checksum/config: {{ %s | sha256sum | quote }}
 `, name, ns, strategy, name, name, servicePodLabelLine(svc)+edgePodLabelLine(svc), valuesRef(configValueKey(svc, i), "config")))
+			deployBuf.WriteString(g.secretChecksums[pipelineSecretName(svc)])
 			if svc.HasServiceConfig {
 				deployBuf.WriteString(fmt.Sprintf(`        checksum/service-config: {{ %s | sha256sum | quote }}
 `, valuesRef(svc.Name, "serviceConfig")))
@@ -2787,7 +2782,7 @@ spec:
         image: {{ %s }}
         imagePullPolicy: {{ .Values.global.imagePullPolicy }}
 `, serviceLinksOffLine, imagePullSecretsLines(svc), podServiceAccountLines(svc), name, schedulingLines(svc)+spreadAcrossNodesLines(svc), initContainers, pvcFsGroupLines(svc), name, valuesRef(svc.Name, "image")))
-			deployBuf.WriteString(envLines(svc, "/data/bootstrap.yaml"))
+			deployBuf.WriteString(envLines(svc))
 			deployBuf.WriteString(fmt.Sprintf(`        ports:
         - containerPort: %d
           name: grpc
