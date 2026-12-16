@@ -66,6 +66,10 @@ For rollback, stop the new operator first. Restore the previous pipeline's owner
 
 ## Service credentials
 
+For fleet OAuth providers the pipeline supplies `--secret-from-env oauth_provider_client_secrets=PROVIDER_SECRETS`. The variable is a JSON object mapping exact provider names to client secret strings. The generated document stores each under `secrets.oauth_provider_client_secrets[provider name].client_secret`. Keep the variable and document out of logs and artifacts. When using version metadata, supply the immutable version of the complete map under `secret_versions.oauth_provider_client_secrets`.
+
+Every enabled provider using client secret authentication requires one entry. Skip disabled providers, federated clients and providers with an Apple signing key. The operator refuses duplicate names and unused entries. It joins these values into the kernel's private fleet configuration. The public record omits them. Tenant sign-in settings remain in the tenant API.
+
 On the UniConfig path the operator writes the OAuth Apple key and, when enabled, the mailbox Gmail credential directly to the corresponding `<svc>-pipeline-secrets` Secret before installing or upgrading the workloads. The existing init container turns that Secret into `/etc/tacplus/secrets.yaml`. Removing a credential from the document clears its key for the enabled service. Each consuming pod template carries a checksum of its own keys so a credential change rolls only that service.
 
 Disabling mailbox stops reconciliation of its Secret. To retire a Gmail credential, remove the Gmail configuration and key while mailbox is enabled, verify the key was cleared, then disable mailbox.
