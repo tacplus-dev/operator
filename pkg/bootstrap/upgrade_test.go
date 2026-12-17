@@ -49,3 +49,24 @@ func TestUpgradeReadsReleasesFromTacplusDevOnGitHub(t *testing.T) {
 		t.Errorf("Authorization = %q, want the token as Bearer", gotAuth)
 	}
 }
+
+func TestUpgradePinnedLine(t *testing.T) {
+	previous := Version
+	t.Cleanup(func() { Version = previous })
+	releases := []string{"v4.0.0", "v3.1.1", "v3.0.4", "v2.9.1"}
+	for _, tt := range []struct{ running, target, want string }{
+		{"v3.0.2", "", "v3.0.4"},
+		{"v3.0.2", "3.0", "v3.0.4"},
+		{"v3.0.2", "3.0.4", "v3.0.4"},
+		{"v3.0.2", "4.0.0", ""},
+		{"v3.0.2", "2.9", ""},
+		{"v3.0.2", "3.1", ""},
+		{"dev", "", ""},
+	} {
+		Version = tt.running
+		got, err := resolveReleaseTag(releases, tt.target)
+		if got != tt.want || (tt.want == "") != (err != nil) {
+			t.Errorf("running %s, target %q: got %q, error %v, want %q", tt.running, tt.target, got, err, tt.want)
+		}
+	}
+}
