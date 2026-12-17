@@ -251,12 +251,12 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			// Self-upgrade first. If the operator image changed, k8s will restart
 			// this pod; the new pod will reconcile services on startup. Only proceed
 			// to service reconcile if the operator is already at the new version.
-			selfUpdated, err := r.selfUpgrade(ctx)
+			waiting, err := r.selfUpgrade(ctx)
 			if err != nil {
 				r.log.Error("operator self-upgrade failed", zap.Error(err))
 			}
-			if selfUpdated {
-				r.log.Info("operator self-upgrade initiated, waiting for restart")
+			if waiting {
+				r.log.Info("waiting for the operator target revision")
 				continue
 			}
 		case <-r.TenantChanges:
@@ -287,28 +287,35 @@ func (r *Reconciler) selfUpgrade(ctx context.Context) (bool, error) {
 	}
 
 	var dep appsv1.Deployment
-	if err := r.client.Get(ctx, types.NamespacedName{
+	reader := r.apiReader
+	if reader == nil {
+		reader = r.client
+	}
+	if err := reader.Get(ctx, types.NamespacedName{
 		Namespace: r.operatorNS,
 		Name:      "schematic-operator",
 	}, &dep); err != nil {
 		return false, fmt.Errorf("getting operator deployment: %w", err)
 	}
 
-	if len(dep.Spec.Template.Spec.Containers) == 0 {
-		return false, fmt.Errorf("operator deployment has no containers")
+	var currentImage string
+	for _, container := range dep.Spec.Template.Spec.Containers {
+		if container.Name == "schematic-operator" {
+			currentImage = container.Image
+			break
+		}
 	}
-
-	currentImage := dep.Spec.Template.Spec.Containers[0].Image
-
-	// Strip the existing tag to derive the base image URL.
-	base := currentImage
-	if idx := strings.LastIndex(currentImage, ":"); idx > 0 {
-		base = currentImage[:idx]
+	// Compare the live image as well as the resolver. Never convert a pinned
+	// digest into a tag or update an operator on another release line.
+	idx := strings.LastIndex(currentImage, ":")
+	prefix := "v" + r.versionLock + "."
+	if r.versionLock == "" || idx <= strings.LastIndex(currentImage, "/") || strings.Contains(currentImage, "@") ||
+		!strings.HasPrefix(currentImage[idx+1:], prefix) || !strings.HasPrefix(desiredTag, prefix) {
+		return false, fmt.Errorf("operator images must be tagged on pinned release line %s", r.versionLock)
 	}
-	desiredImage := base + ":" + desiredTag
-
+	desiredImage := currentImage[:idx+1] + desiredTag
 	if currentImage == desiredImage {
-		return false, nil
+		return dep.Spec.Replicas == nil || *dep.Spec.Replicas < 1 || !deploymentReady(&dep, *dep.Spec.Replicas), nil
 	}
 
 	r.log.Info("patching operator image",
@@ -317,8 +324,8 @@ func (r *Reconciler) selfUpgrade(ctx context.Context) (bool, error) {
 	)
 
 	p := []byte(fmt.Sprintf(
-		`{"spec":{"template":{"spec":{"containers":[{"name":"schematic-operator","image":%q}]}}}}`,
-		desiredImage,
+		`{"metadata":{"resourceVersion":%q},"spec":{"template":{"spec":{"containers":[{"name":"schematic-operator","image":%q}]}}}}`,
+		dep.ResourceVersion, desiredImage,
 	))
 	if err := r.client.Patch(ctx, &dep, client.RawPatch(types.StrategicMergePatchType, p)); err != nil {
 		return false, fmt.Errorf("patching operator deployment: %w", err)
@@ -368,20 +375,11 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 		return fmt.Errorf("generating charts: %w", err)
 	}
 
-	// The chart installs into the tenant namespaces, so they must exist first.
-	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
-	r.noteRecordsRefused(sc)
-	covered, err := r.syncTenantNamespaces(ctx, chartCfg, prune)
+	deployed, err := r.apply(ctx, charts, chartCfg, sc)
 	if err != nil {
-		return fmt.Errorf("syncing tenant namespaces: %w", err)
-	}
-
-	tenantsRead = tenantsRead && covered
-	if err := r.apply(ctx, charts, svcValues, tenantsRead); err != nil {
 		return fmt.Errorf("applying charts: %w", err)
 	}
-
-	if !tenantsRead {
+	if deployed == nil {
 		return nil
 	}
 
@@ -397,7 +395,11 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 		r.log.Warn("failed to replace pods stuck on an old statefulset revision", zap.Error(err))
 	}
 
-	r.log.Info("reconcile complete", zap.Int("files", len(charts.Files)))
+	// Do not block bootstrap, tenant discovery or stuck-pod repair on readiness.
+	if err := r.checkRevision(ctx, r.namespace(), deployed.Manifest); err != nil {
+		return err
+	}
+	r.log.Info("reconcile complete", zap.Int("revision", deployed.Version), zap.Int("files", len(charts.Files)))
 	return nil
 }
 
@@ -494,9 +496,9 @@ func (r *Reconciler) noteRecordsRefused(sc *ServiceConfigs) {
 }
 
 // apply installs or upgrades the "schematic" Helm release using the in-memory
-// chart files produced by the generator. svcValues overrides values.yaml defaults
-// (typically per-service config YAML strings); nil is treated as an empty map.
-func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues map[string]interface{}, tenantsRead bool) error {
+// chart files produced by the generator. A nil release means tenant discovery
+// is incomplete. A fresh cluster can still install to start kernel.
+func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, chartCfg *protoOperator.Config, sc *ServiceConfigs) (*helmrelease.Release, error) {
 	ns := r.namespace()
 
 	getter := &inClusterGetter{
@@ -509,7 +511,7 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues m
 	if err := actionCfg.Init(getter, ns, "secret", func(format string, v ...interface{}) {
 		r.log.Sugar().Debugf(format, v...)
 	}); err != nil {
-		return fmt.Errorf("initialising helm action config: %w", err)
+		return nil, fmt.Errorf("initialising helm action config: %w", err)
 	}
 	actionCfg.Releases.MaxHistory = 10
 
@@ -523,13 +525,87 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues m
 
 	ch, err := helmloader.LoadFiles(buffered)
 	if err != nil {
-		return fmt.Errorf("loading helm chart from memory: %w", err)
+		return nil, fmt.Errorf("loading helm chart from memory: %w", err)
 	}
 
-	if svcValues == nil {
-		svcValues = map[string]interface{}{}
+	// Reject another line before even creating or pruning tenant namespaces.
+	// Recheck in applyRelease because namespace readiness can take minutes.
+	if _, err := LatestOrdinaryRelease(actionCfg, ch); err != nil && err != helmdriver.ErrReleaseNotFound {
+		return nil, err
 	}
-	return r.applyRelease(ctx, actionCfg, ch, ns, svcValues, tenantsRead)
+	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
+	r.noteRecordsRefused(sc)
+	covered, err := r.syncTenantNamespaces(ctx, chartCfg, prune)
+	if err != nil {
+		return nil, fmt.Errorf("syncing tenant namespaces: %w", err)
+	}
+	tenantsRead = tenantsRead && covered
+	svcValues := map[string]interface{}{}
+	if sc != nil && sc.Values != nil {
+		svcValues = sc.Values
+	}
+	if err := r.applyRelease(ctx, actionCfg, ch, ns, svcValues, tenantsRead); err != nil || !tenantsRead {
+		return nil, err
+	}
+	latest, err := LatestOrdinaryRelease(actionCfg, ch)
+	if err != nil {
+		return nil, err
+	}
+	desired, err := renderManifest(ch, ns, svcValues)
+	if err != nil {
+		return nil, err
+	}
+	if latest.Info.Status != helmrelease.StatusDeployed || latest.Manifest != desired {
+		return nil, fmt.Errorf("release revision %d has not deployed the target manifest", latest.Version)
+	}
+	return latest, nil
+}
+
+// An owner-managed chart must use the separate installer and guarded repair.
+// Even on the same line, ordinary Helm upgrades can prune tenant workloads.
+func ordinaryFleetChart(ch *helmchart.Chart) bool {
+	if ch == nil || ch.Metadata == nil {
+		return false
+	}
+	_, owned := ch.Metadata.Annotations["tacplus.dev/ownership"]
+	return !owned
+}
+
+// LatestOrdinaryRelease checks chart ownership and the MAJOR-MINOR series.
+// Check before handling pending operations, even when the manifests match.
+func LatestOrdinaryRelease(cfg *action.Configuration, ch *helmchart.Chart) (*helmrelease.Release, error) {
+	if !ordinaryFleetChart(ch) {
+		return nil, errors.New("ordinary reconciliation requires a legacy chart")
+	}
+	latest, err := cfg.Releases.Last(releaseName)
+	if err != nil {
+		return nil, err
+	}
+	check := func(rev *helmrelease.Release) error {
+		if rev == nil || rev.Info == nil || !ordinaryFleetChart(rev.Chart) {
+			return errors.New("ordinary reconciliation cannot change an owner-managed release")
+		}
+		if rev.Chart.Metadata.AppVersion == "" || rev.Chart.Metadata.AppVersion != ch.Metadata.AppVersion {
+			return fmt.Errorf("rolling release line change to %q is disabled", ch.Metadata.AppVersion)
+		}
+		return nil
+	}
+	if err := check(latest); err != nil {
+		return nil, err
+	}
+	// Helm can diff against an older deployed revision after a failed
+	// upgrade. The latest attempt alone does not identify the live chart.
+	if latest.Info.Status != helmrelease.StatusDeployed {
+		deployed, err := cfg.Releases.Deployed(releaseName)
+		if err == nil {
+			if err := check(deployed); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, helmdriver.ErrNoDeployedReleases) {
+			return nil, fmt.Errorf("checking deployed helm revision: %w", err)
+		}
+	}
+	return latest, nil
 }
 
 // applyRelease installs the release when there is none, otherwise brings the
@@ -541,7 +617,7 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, svcValues m
 // release that does not exist yet is installed all the same: on a fresh
 // cluster kernel, and so its records, exists only once it is.
 func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configuration, ch *helmchart.Chart, ns string, svcValues map[string]interface{}, tenantsRead bool) error {
-	latest, histErr := actionCfg.Releases.Last(releaseName)
+	latest, histErr := LatestOrdinaryRelease(actionCfg, ch)
 
 	switch {
 	case histErr == helmdriver.ErrReleaseNotFound:
@@ -615,6 +691,9 @@ func recoverStalePendingRelease(cfg *action.Configuration, latest *helmrelease.R
 		return false, nil
 	}
 
+	if latest.Name == releaseName && !ordinaryFleetChart(latest.Chart) {
+		return false, errors.New("owner-managed release requires installer recovery")
+	}
 	stale, age := isStalePendingRelease(latest, time.Now())
 	if !stale {
 		return false, fmt.Errorf("helm release %s revision %d is %s for %s; waiting before recovery",
@@ -638,6 +717,12 @@ func recoverStalePendingRelease(cfg *action.Configuration, latest *helmrelease.R
 		)
 	}
 
+	if latest.Name == releaseName && !ordinaryFleetChart(deployed.Chart) {
+		return false, errors.New("cannot roll back to an owner-managed release")
+	}
+	if latest.Name == releaseName && (deployed.Chart.Metadata.AppVersion != latest.Chart.Metadata.AppVersion) {
+		return false, fmt.Errorf("refusing rollback across fleet release lines")
+	}
 	log.Warn("recovering stale pending Helm release",
 		zap.String("release", latest.Name),
 		zap.Int("pending_revision", latest.Version),

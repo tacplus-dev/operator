@@ -35,11 +35,10 @@ var upgradeCmd = &cobra.Command{
 
 By default, upgrades to the latest patch release on the current MAJOR.MINOR
 version line (e.g. if running v1.2.1, installs the latest v1.2.x).
-Patch releases contain bug fixes only and are safe to apply without risk of
-destabilising existing deployments.
+Only same-line patches are eligible. Rolling changes of major or minor are disabled.
 
 If a newer MAJOR.MINOR release line is available, a notice is printed to
-stderr with the command to upgrade — run it when you are ready.
+stderr. A major transition requires a separate offline migration.
 
 Version selection:
   (default)         Latest patch for the current MAJOR.MINOR
@@ -105,11 +104,22 @@ func runUpgrade(_ *cobra.Command, _ []string) error {
 // resolveReleaseTag selects the exact release tag to download.
 // version may be "" (current line's latest patch), "MAJOR.MINOR", or "MAJOR.MINOR.PATCH".
 func resolveReleaseTag(releases []string, version string) (string, error) {
+	mm := currentMajorMinor()
+	if mm == "" {
+		return "", fmt.Errorf("cannot upgrade without a pinned MAJOR.MINOR")
+	}
 	if version != "" {
 		bare := strings.TrimPrefix(version, "v")
+		if bare != mm && !strings.HasPrefix(bare, mm+".") {
+			return "", fmt.Errorf("rolling upgrade outside %s is disabled", mm)
+		}
 		parts := strings.Split(bare, ".")
 		switch len(parts) {
 		case 3:
+			patch, err := strconv.ParseUint(parts[2], 10, 64)
+			if err != nil || strconv.FormatUint(patch, 10) != parts[2] {
+				return "", fmt.Errorf("invalid patch %q", version)
+			}
 			return "v" + bare, nil
 		case 2:
 			return latestPatchFor(releases, bare)
@@ -119,11 +129,6 @@ func resolveReleaseTag(releases []string, version string) (string, error) {
 	}
 
 	// Default: latest patch for the running binary's MAJOR.MINOR.
-	mm := currentMajorMinor()
-	if mm == "" {
-		// Dev build — upgrade to absolute latest.
-		return releases[0], nil
-	}
 	return latestPatchFor(releases, mm)
 }
 
@@ -240,10 +245,7 @@ func checkNewerLine(releases []string, target string) {
 			continue
 		}
 		if mm[0] > targetMM[0] || (mm[0] == targetMM[0] && mm[1] > targetMM[1]) {
-			bin := filepath.Base(os.Args[0])
-			fmt.Fprintf(os.Stderr,
-				"notice: a newer release line v%d.%d is available — to upgrade, run: %s upgrade --version %d.%d\n",
-				mm[0], mm[1], bin, mm[0], mm[1])
+			fmt.Fprintf(os.Stderr, "notice: a newer release line v%d.%d is available; rolling line changes are disabled\n", mm[0], mm[1])
 			return // report only the newest newer line
 		}
 	}

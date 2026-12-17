@@ -3,6 +3,8 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -393,8 +395,18 @@ func TestReconcileInDeploymentModeListsNoNodes(t *testing.T) {
 	cfg.Topology = &protoOperator.Topology{KernelNodes: 1, GatewayNodes: 2}
 	r := tenantNamespaceTestReconciler(cl, cfg)
 	r.generator = helm.New("1-2", "1.2", nil, nil, nil)
-	// Nothing listens here: the helm apply fails, after everything before it.
-	r.restCfg = &rest.Config{Host: "http://127.0.0.1:1"}
+	// Empty Helm history permits fresh startup. Keep the actual install
+	// unavailable, so the namespace ordering assertion still runs first.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == "GET" && req.URL.Path == "/api/v1/namespaces/tac-prod/secrets" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"kind":"SecretList","apiVersion":"v1","items":[]}`))
+			return
+		}
+		http.NotFound(w, req)
+	}))
+	defer server.Close()
+	r.restCfg = &rest.Config{Host: server.URL}
 
 	err := r.reconcile(context.Background())
 	if listedNodes {
@@ -426,5 +438,18 @@ func TestDirectoryBootstrapCoverageWithColdCache(t *testing.T) {
 	covered, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), false)
 	if err != nil || covered {
 		t.Fatalf("bootstrap coverage with missing cached tenant = %t, %v", covered, err)
+	}
+}
+
+func TestTenantNamespaceReadyRequiresObservedGeneration(t *testing.T) {
+	tn := existingTenantNamespace("alpha", "a1b2c3d4")
+	tn.Generation = 2
+	tn.Status.Conditions[0].ObservedGeneration = 1
+	var created []string
+	cl := tenantNamespaceTestClient(t, nil, &created, tn)
+	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
+	r.tenantNamespaceTimeout = 50 * time.Millisecond
+	if err := r.waitTenantNamespacesReady(context.Background(), "tac-prod", map[string]string{tn.Name: "alpha"}); err == nil {
+		t.Fatal("accepted readiness from an older tenant generation")
 	}
 }

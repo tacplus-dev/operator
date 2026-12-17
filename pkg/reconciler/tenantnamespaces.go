@@ -176,6 +176,8 @@ func (r *Reconciler) waitTenantNamespacesReady(ctx context.Context, ns string, t
 			switch {
 			case cond == nil:
 				pending = append(pending, fmt.Errorf("tenant %q (tid %s): deploymentproxy has not answered", tenant, tid))
+			case cond.ObservedGeneration != tn.Generation || tn.DeletionTimestamp != nil:
+				pending = append(pending, fmt.Errorf("tenant %q (tid %s): waiting for current TenantNamespace generation %d", tenant, tid, tn.Generation))
 			case cond.Status == metav1.ConditionTrue:
 			case pendingReasons[cond.Reason]:
 				pending = append(pending, fmt.Errorf("tenant %q (tid %s): tenant namespace not ready: %s: %s", tenant, tid, cond.Reason, cond.Message))

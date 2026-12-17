@@ -1644,6 +1644,10 @@ func hasKernelToken(svc serviceSpec) bool {
 
 func (g *Generator) addChartYAML(charts *Charts, cfg *protoOperator.Config) error {
 	tag := g.series
+	if g.versionLock == "" {
+		// The image lookup fallback 1-1 is not a release line.
+		tag = "dev"
+	}
 	content := fmt.Sprintf(`apiVersion: v2
 name: schematic
 description: Schematic control plane — managed by schematic-operator
