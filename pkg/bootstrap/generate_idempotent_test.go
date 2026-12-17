@@ -64,6 +64,7 @@ func TestGenerateNeverReMintsCrypto(t *testing.T) {
 		Fqdn:         "console.example.com",
 		SpiffePrefix: "local.dev",
 		Tenants:      []string{"acme"},
+		TenantIds:    map[string]string{"acme": "acme0001"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:   1,
 			GatewayNodes:  1,
@@ -97,6 +98,10 @@ func TestGenerateNeverReMintsCrypto(t *testing.T) {
 
 	// Approve a tenant and generate again: its delegate must reach the seed
 	// without a hand edit, and no crypto may move.
+	cfg.TenantIds["beta"] = "beta0001"
+	if err := SaveSettings(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, TenantRequestPath(dir, "beta"), "providers: []\n")
 	if err := ApproveTenant(dir, "beta"); err != nil {
 		t.Fatalf("ApproveTenant: %v", err)
