@@ -530,7 +530,7 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, chartCfg *p
 
 	// Reject another line before even creating or pruning tenant namespaces.
 	// Recheck in applyRelease because namespace readiness can take minutes.
-	if _, err := latestOnLine(actionCfg, ch); err != nil && err != helmdriver.ErrReleaseNotFound {
+	if _, err := LatestOrdinaryRelease(actionCfg, ch); err != nil && err != helmdriver.ErrReleaseNotFound {
 		return nil, err
 	}
 	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
@@ -547,7 +547,7 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, chartCfg *p
 	if err := r.applyRelease(ctx, actionCfg, ch, ns, svcValues, tenantsRead); err != nil || !tenantsRead {
 		return nil, err
 	}
-	latest, err := latestOnLine(actionCfg, ch)
+	latest, err := LatestOrdinaryRelease(actionCfg, ch)
 	if err != nil {
 		return nil, err
 	}
@@ -561,15 +561,49 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, chartCfg *p
 	return latest, nil
 }
 
-// AppVersion is the MAJOR-MINOR image series. Check it even if the
-// manifests match, and before handling any pending Helm operation.
-func latestOnLine(cfg *action.Configuration, ch *helmchart.Chart) (*helmrelease.Release, error) {
+// An owner-managed chart must use the separate installer and guarded repair.
+// Even on the same line, ordinary Helm upgrades can prune tenant workloads.
+func ordinaryFleetChart(ch *helmchart.Chart) bool {
+	if ch == nil || ch.Metadata == nil {
+		return false
+	}
+	_, owned := ch.Metadata.Annotations["tacplus.dev/ownership"]
+	return !owned
+}
+
+// LatestOrdinaryRelease checks chart ownership and the MAJOR-MINOR series.
+// Check before handling pending operations, even when the manifests match.
+func LatestOrdinaryRelease(cfg *action.Configuration, ch *helmchart.Chart) (*helmrelease.Release, error) {
+	if !ordinaryFleetChart(ch) {
+		return nil, errors.New("ordinary reconciliation requires a legacy chart")
+	}
 	latest, err := cfg.Releases.Last(releaseName)
 	if err != nil {
 		return nil, err
 	}
-	if latest.Chart == nil || latest.Chart.Metadata == nil || latest.Chart.Metadata.AppVersion == "" || latest.Chart.Metadata.AppVersion != ch.Metadata.AppVersion {
-		return nil, fmt.Errorf("rolling release line change to %q is disabled", ch.Metadata.AppVersion)
+	check := func(rev *helmrelease.Release) error {
+		if rev == nil || rev.Info == nil || !ordinaryFleetChart(rev.Chart) {
+			return errors.New("ordinary reconciliation cannot change an owner-managed release")
+		}
+		if rev.Chart.Metadata.AppVersion == "" || rev.Chart.Metadata.AppVersion != ch.Metadata.AppVersion {
+			return fmt.Errorf("rolling release line change to %q is disabled", ch.Metadata.AppVersion)
+		}
+		return nil
+	}
+	if err := check(latest); err != nil {
+		return nil, err
+	}
+	// Helm can diff against an older deployed revision after a failed
+	// upgrade. The latest attempt alone does not identify the live chart.
+	if latest.Info.Status != helmrelease.StatusDeployed {
+		deployed, err := cfg.Releases.Deployed(releaseName)
+		if err == nil {
+			if err := check(deployed); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, helmdriver.ErrNoDeployedReleases) {
+			return nil, fmt.Errorf("checking deployed helm revision: %w", err)
+		}
 	}
 	return latest, nil
 }
@@ -583,7 +617,7 @@ func latestOnLine(cfg *action.Configuration, ch *helmchart.Chart) (*helmrelease.
 // release that does not exist yet is installed all the same: on a fresh
 // cluster kernel, and so its records, exists only once it is.
 func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configuration, ch *helmchart.Chart, ns string, svcValues map[string]interface{}, tenantsRead bool) error {
-	latest, histErr := latestOnLine(actionCfg, ch)
+	latest, histErr := LatestOrdinaryRelease(actionCfg, ch)
 
 	switch {
 	case histErr == helmdriver.ErrReleaseNotFound:
@@ -657,6 +691,9 @@ func recoverStalePendingRelease(cfg *action.Configuration, latest *helmrelease.R
 		return false, nil
 	}
 
+	if latest.Name == releaseName && !ordinaryFleetChart(latest.Chart) {
+		return false, errors.New("owner-managed release requires installer recovery")
+	}
 	stale, age := isStalePendingRelease(latest, time.Now())
 	if !stale {
 		return false, fmt.Errorf("helm release %s revision %d is %s for %s; waiting before recovery",
@@ -680,7 +717,10 @@ func recoverStalePendingRelease(cfg *action.Configuration, latest *helmrelease.R
 		)
 	}
 
-	if latest.Name == releaseName && (latest.Chart == nil || latest.Chart.Metadata == nil || deployed.Chart == nil || deployed.Chart.Metadata == nil || deployed.Chart.Metadata.AppVersion != latest.Chart.Metadata.AppVersion) {
+	if latest.Name == releaseName && !ordinaryFleetChart(deployed.Chart) {
+		return false, errors.New("cannot roll back to an owner-managed release")
+	}
+	if latest.Name == releaseName && (deployed.Chart.Metadata.AppVersion != latest.Chart.Metadata.AppVersion) {
 		return false, fmt.Errorf("refusing rollback across fleet release lines")
 	}
 	log.Warn("recovering stale pending Helm release",

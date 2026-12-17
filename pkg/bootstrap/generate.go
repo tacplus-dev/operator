@@ -286,35 +286,53 @@ func runApply(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("loading helm chart from memory: %w", err)
 	}
 
-	histAction := action.NewHistory(actionCfg)
-	histAction.Max = 1
-	_, histErr := histAction.Run("schematic")
-
-	if len(inputs) > 0 && (histErr == nil || histErr == helmdriver.ErrReleaseNotFound) {
+	createNamespace := cfg.GetDeployment() == ""
+	return applyCLIRelease(actionCfg, ch, ns, createNamespace, len(charts.Files), svcValues, func(fresh bool) error {
+		if len(inputs) == 0 {
+			return nil
+		}
 		c, err := client.New(restCfg, client.Options{})
 		if err != nil {
 			return fmt.Errorf("creating service Secret client: %w", err)
 		}
-		if err := reconciler.SyncServiceSecrets(cmd.Context(), c, c, ns, inputs, histErr == helmdriver.ErrReleaseNotFound && cfg.GetDeployment() == ""); err != nil {
-			return err
-		}
-	}
+		return reconciler.SyncServiceSecrets(cmd.Context(), c, c, ns, inputs, fresh && createNamespace)
+	})
+}
 
-	switch {
-	case histErr == helmdriver.ErrReleaseNotFound:
-		relName, err := cliHelmInstall(actionCfg, ch, ns, cfg.GetDeployment() == "", svcValues)
+func applyCLIRelease(actionCfg *action.Configuration, ch *helmchart.Chart, ns string, createNamespace bool, files int, svcValues map[string]interface{}, syncInputs func(bool) error) error {
+	if err := actionCfg.KubeClient.IsReachable(); err != nil {
+		return fmt.Errorf("querying helm release history: %w", err)
+	}
+	// Refuse a different owner or release line before any namespace or Secret write.
+	previous, err := reconciler.LatestOrdinaryRelease(actionCfg, ch)
+	fresh := err == helmdriver.ErrReleaseNotFound
+	if err != nil && !fresh {
+		return fmt.Errorf("querying helm release history: %w", err)
+	}
+	if err := syncInputs(fresh); err != nil {
+		return err
+	}
+	// A recheck detects a competing revision during input sync. The caller
+	// must still serialize writers through the Helm operation.
+	current, err := reconciler.LatestOrdinaryRelease(actionCfg, ch)
+	if err != nil && err != helmdriver.ErrReleaseNotFound {
+		return fmt.Errorf("rechecking helm release history: %w", err)
+	}
+	if fresh != (err == helmdriver.ErrReleaseNotFound) || (!fresh && current.Version != previous.Version) {
+		return fmt.Errorf("helm release changed during service input sync")
+	}
+	if fresh {
+		relName, err := cliHelmInstall(actionCfg, ch, ns, createNamespace, svcValues)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Installed release %q (%d chart files)\n", relName, len(charts.Files))
-	case histErr != nil:
-		return fmt.Errorf("querying helm release history: %w", histErr)
-	default:
+		fmt.Printf("Installed release %q (%d chart files)\n", relName, files)
+	} else {
 		relName, err := cliHelmUpgrade(actionCfg, ch, svcValues)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Upgraded release %q (%d chart files)\n", relName, len(charts.Files))
+		fmt.Printf("Upgraded release %q (%d chart files)\n", relName, files)
 	}
 
 	return nil
