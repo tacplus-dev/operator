@@ -2074,3 +2074,51 @@ func keys(m map[string]string) []string {
 	sort.Strings(out)
 	return out
 }
+
+func TestFreshKernelInstallation(t *testing.T) {
+	g := New("test", "1.2", nil, nil, nil)
+	g = g.ForFreshFleet()
+	cfg := &protoOperator.Config{Deployment: "prod", Topology: &protoOperator.Topology{KernelNodes: 1, GatewayNodes: 1}}
+	charts, err := g.Generate(cfg, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Topology.KernelNodes = 3
+	if _, err := g.Generate(cfg, 1, false); err == nil {
+		t.Fatal("shared volume identity allowed for three kernels")
+	}
+	ss := chartFile(t, charts, "templates/kernel/statefulset.yaml")
+	for _, w := range []string{"- name: installation\n          mountPath: /etc/tacplus/installation\n          readOnly: true", "- name: installation\n        configMap:\n          name: kernel-installation\n          items:\n          - key: marker.json\n            path: marker.json", "accessModes: [ReadWriteOncePod]"} {
+		if !strings.Contains(ss, w) {
+			t.Errorf("missing %s", w)
+		}
+	}
+	for name, body := range charts.Files {
+		if name != "templates/kernel/statefulset.yaml" && strings.Contains(string(body), "kernel-installation") {
+			t.Errorf("installer-owned marker leaked into %s", name)
+		}
+	}
+}
+
+func TestFreshFleetHasNoTenantOwnership(t *testing.T) {
+	cfg := &protoOperator.Config{Deployment: "prod", Topology: &protoOperator.Topology{KernelNodes: 1, GatewayNodes: 1}}
+	g := New("3-0", "3.0", nil, nil, nil)
+	g.installationMarker = true
+	ch, err := g.Generate(cfg, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file := range ch.Files {
+		if strings.Contains(file, "stratum-") {
+			t.Errorf("tenant template %s in fresh release", file)
+		}
+	}
+	if !strings.Contains(chartFile(t, ch, "Chart.yaml"), "tacplus.dev/ownership: fleet-v1") {
+		t.Error("no release ownership")
+	}
+	cfg.Tenants = []string{"acme"}
+	cfg.TenantIds = map[string]string{"acme": "a1b2c3d4"}
+	if _, err = g.Generate(cfg, 1, false); err == nil {
+		t.Fatal("accepted tenant inventory in fleet chart")
+	}
+}

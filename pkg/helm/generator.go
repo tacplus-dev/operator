@@ -94,6 +94,9 @@ type TagResolver interface {
 
 // Generator builds Helm charts from an OperatorConfig.
 type Generator struct {
+	// Set before the first render, even under WaitForFirstConsumer. Never
+	// change this mode later. The claim template is immutable.
+	installationMarker bool
 	// series is the image series derived from the operator binary, e.g. "1-2".
 	series string
 	// versionLock is the MAJOR.MINOR from the operator binary, e.g. "1.2".
@@ -116,6 +119,14 @@ type Generator struct {
 	// which means kernel's defaults.
 	kernel          *protoKernel.Config
 	secretChecksums map[string]string
+}
+
+// ForFreshFleet renders only deployment resources on the fresh-install line.
+// Never apply this chart over a mixed release.
+func (g *Generator) ForFreshFleet() *Generator {
+	c := *g
+	c.installationMarker = true
+	return &c
 }
 
 // WithKernelConfig returns a copy of g that renders for kernel's Config k.
@@ -181,6 +192,12 @@ func (g *Generator) checkPinnedTenants(cfg *protoOperator.Config, topo *protoOpe
 // PodDisruptionBudget; when false neither is rendered.
 func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools bool) (*Charts, error) {
 	topo := effectiveTopology(cfg, nodeCount)
+	if g.installationMarker && (cfg.GetDeployment() == "" || len(cfg.GetTenants()) != 0 || len(cfg.GetTenantIds()) != 0) {
+		return nil, fmt.Errorf("fresh fleet requires a deployment and no tenant inventory")
+	}
+	if g.installationMarker && topo.GetKernelNodes() != 1 {
+		return nil, fmt.Errorf("an installation marker requires one kernel")
+	}
 
 	// Check the prefix as part of an image repository, before interpolation
 	// into the chart. A registry may include a port but never a tag or URL.
@@ -1493,7 +1510,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// Filter zero-replica services.
 	out := svcs[:0]
 	for _, s := range svcs {
-		if s.Replicas > 0 {
+		if s.Replicas > 0 && !(g.installationMarker && s.TenantInstance) {
 			out = append(out, s)
 		}
 	}
@@ -1655,6 +1672,9 @@ type: application
 version: 0.1.0
 appVersion: %q
 `, tag)
+	if g.installationMarker {
+		content += "annotations:\n  tacplus.dev/ownership: fleet-v1\n"
+	}
 	charts.Files["Chart.yaml"] = []byte(content)
 	return nil
 }
@@ -2684,6 +2704,13 @@ spec:
           mountPath: %s
 `, dataMountPath(svc)))
 		}
+		installation := svc.KernelBootstrap && g.installationMarker
+		if installation {
+			ssBuf.WriteString(`        - name: installation
+          mountPath: /etc/tacplus/installation
+          readOnly: true
+`)
+		}
 		if svc.ConfigOverrideMount {
 			ssBuf.WriteString(fmt.Sprintf(`        - name: config-override
           mountPath: %s
@@ -2713,6 +2740,15 @@ spec:
           optional: true
 `, kernelConfigOverrideConfigMap))
 		}
+		if installation {
+			ssBuf.WriteString(`      - name: installation
+        configMap:
+          name: kernel-installation
+          items:
+          - key: marker.json
+            path: marker.json
+`)
+		}
 		ssBuf.WriteString(secretsFileVolumes(svc))
 		ssBuf.WriteString(projectedServiceAccountTokenVolume(svc))
 		for i := range int(svc.Replicas) {
@@ -2721,15 +2757,19 @@ spec:
 %s`, i, configVolumeSource(svc, name)))
 		}
 		if svc.HasPVC {
+			mode := "ReadWriteOnce"
+			if installation {
+				mode = "ReadWriteOncePod"
+			}
 			ssBuf.WriteString(fmt.Sprintf(`  volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: [ReadWriteOnce]
+      accessModes: [%s]
 %s      resources:
         requests:
           storage: {{ %s }}
-`, storageClassLine(svc), valuesRef(svc.Name, "storage")))
+`, mode, storageClassLine(svc), valuesRef(svc.Name, "storage")))
 		}
 		charts.Files[fmt.Sprintf("templates/%s/statefulset.yaml", svc.Name)] = ssBuf.Bytes()
 	} else {
