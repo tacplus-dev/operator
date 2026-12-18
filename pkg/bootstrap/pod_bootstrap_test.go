@@ -22,8 +22,8 @@ import (
 
 // podBootstrapFixtureConfig is deployment prod with two tenants and every
 // workload kind the chart renders: kernel, the platform Deployments (gateway
-// and eventbus with two replicas), each tenant's two-member Stratum, redo, a
-// two-member blobstore, the optional services, a shared app service and a
+// and eventbus with two replicas), each tenant's two-member Stratum, redo,
+// the optional services, a shared app service and a
 // tenant-owned one (tenantecho, see withTenantOwnedRegistry).
 func podBootstrapFixtureConfig() *protoOperator.Config {
 	cfg := deploymentFixtureConfig()
@@ -32,12 +32,11 @@ func podBootstrapFixtureConfig() *protoOperator.Config {
 	cfg.Topology.GatewayNodes = 2
 	cfg.Topology.EventbusNodes = 2
 	cfg.Topology.StratumMembers = 2
-	cfg.Topology.BlobstoreNodes = 2
 	cfg.Topology.EchoNodes = 1
 	cfg.Topology.MessagingNodes = 1
 	cfg.Topology.MailboxNodes = 1
 	cfg.Topology.AppServices = map[string]int32{"tenantecho": 1, "widgeter": 1}
-	cfg.OptionalServices = &protoOperator.OptionalServices{Blobstore: true, Echo: true, Messaging: true, Mailbox: true, Oauth: true}
+	cfg.OptionalServices = &protoOperator.OptionalServices{Echo: true, Messaging: true, Mailbox: true, Oauth: true}
 	return cfg
 }
 
@@ -327,15 +326,6 @@ func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
 			t.Errorf("%s: its bootstrap is not a YAML mapping (%v):\n%s", id, err, p.bootstrap)
 			continue
 		}
-		if p.workload == "blobstore" {
-			if _, set := p.env["BLOBSTORE_PEERS"]; set {
-				t.Errorf("%s: peer topology is still provided through the environment", id)
-			}
-			peers, _ := fields["peers"].([]any)
-			if len(peers) != 2 || peers[0] != "blobstore-0.blobstore.tac-prod.svc.cluster.local:8081" || peers[1] != "blobstore-1.blobstore.tac-prod.svc.cluster.local:8081" {
-				t.Errorf("%s: missing typed peer addresses in bootstrap", id)
-			}
-		}
 		if got := fields["advertise_host"]; got != want {
 			t.Errorf("%s: bootstrap advertise_host = %v, want %q", id, got, want)
 		}
@@ -348,7 +338,7 @@ func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
 		}
 	}
 	for _, pod := range []string{"kernel-0", "gateway0", "gateway1", "eventbus0", "eventbus1", "opa0", "oauth0", "echo0", "messaging0", "mailbox0",
-		"redo-0", "blobstore-0", "blobstore-1", "stratum-acme-0", "stratum-acme-1", "stratum-beta-1", "stratum-people-1",
+		"redo-0", "stratum-acme-0", "stratum-acme-1", "stratum-beta-1", "stratum-people-1",
 		"widgeter0", "tenantecho-acme0", "tenantecho-beta0"} {
 		if !seen[pod] {
 			t.Errorf("guard: no pod %s rendered; have %v", pod, seen)

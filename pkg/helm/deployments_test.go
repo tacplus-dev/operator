@@ -82,15 +82,14 @@ func deploymentConfig(name string) *protoOperator.Config {
 		Tenants:    []string{"acme", "beta"},
 		TenantIds:  map[string]string{"acme": "a1b2c3d4", "beta": "b1c2d3e4"},
 		Topology: &protoOperator.Topology{
-			KernelNodes:    3,
-			EventbusNodes:  1,
-			GatewayNodes:   2,
-			OauthNodes:     1,
-			OpaNodes:       1,
-			BlobstoreNodes: 2,
-			AppServices:    map[string]int32{"docmanager": 1, "widgeter": 1},
+			KernelNodes:   3,
+			EventbusNodes: 1,
+			GatewayNodes:  2,
+			OauthNodes:    1,
+			OpaNodes:      1,
+			AppServices:   map[string]int32{"docmanager": 1, "widgeter": 1},
 		},
-		OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
+		OptionalServices: &protoOperator.OptionalServices{},
 	}
 }
 
@@ -181,10 +180,7 @@ func TestInvalidDeploymentFailsGeneration(t *testing.T) {
 // namespace resolves a short name in its own namespace, never in
 // tac-<deployment>.
 func TestPeerListsUseFullServiceNames(t *testing.T) {
-	if got := BlobstorePeers("tac-prod", 2); len(got) != 2 || got[0] != "blobstore-0.blobstore.tac-prod.svc.cluster.local:8081" {
-		t.Errorf("BlobstorePeers does not name full service names: %v", got)
-	}
-	// A tenant's Stratum seeds are state, not env, and name full names too.
+	// A tenant's Stratum seeds are state, not env, and name full names.
 	if got := StratumSeedMembers(deploymentConfig("prod"), "acme"); len(got) != 1 || got[0] != "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001" {
 		t.Errorf("StratumSeedMembers = %v", got)
 	}

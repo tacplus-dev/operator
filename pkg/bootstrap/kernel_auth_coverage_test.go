@@ -20,7 +20,6 @@ func everyPlatformServiceConfig() *protoOperator.Config {
 			Echo:      true,
 			Messaging: true,
 			Mailbox:   true,
-			Blobstore: true,
 		},
 		Topology: &protoOperator.Topology{
 			KernelNodes:    1,
@@ -31,7 +30,6 @@ func everyPlatformServiceConfig() *protoOperator.Config {
 			EchoNodes:      1,
 			MessagingNodes: 1,
 			MailboxNodes:   1,
-			BlobstoreNodes: 1,
 		},
 	}
 }

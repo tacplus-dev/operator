@@ -49,7 +49,7 @@ func everythingConfig() *protoOperator.Config {
 	everything.Dev = true
 	everything.RuntimeMemory = &protoOperator.RuntimeMemory{KernelHeapMib: 512, RedoLimitMib: 400}
 	everything.WebRoot = "/src/web"
-	everything.OptionalServices = &protoOperator.OptionalServices{Oauth: true, Blobstore: true, Echo: true, Messaging: true, Mailbox: true}
+	everything.OptionalServices = &protoOperator.OptionalServices{Oauth: true, Echo: true, Messaging: true, Mailbox: true}
 	everything.Topology.EchoNodes, everything.Topology.MessagingNodes, everything.Topology.MailboxNodes = 1, 1, 1
 	return everything
 }
