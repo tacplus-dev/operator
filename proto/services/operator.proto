@@ -168,16 +168,11 @@ message Topology {
   reserved 21;
   reserved "personalauth_nodes";
 
-  // blobstore_nodes is used when optional_services.blobstore = true.
-  //
-  // DEFAULTS TO 2, AND 2 IS THE ONLY SUPPORTED VALUE. blobstore is a mirrored
-  // PAIR: an upload is acked only when both pods have the bytes fsynced, and each
-  // pod streams to exactly one peer (blob-store-2026-09-25.md R2). The service
-  // refuses to start if the peer list it is given does not reduce to one peer, so a
-  // 1 or a 3 here is a cluster that will not come up rather than a cluster that
-  // quietly degrades. It is a field rather than a constant only so that the
-  // rendering path is uniform with every other service's.
-  int32 blobstore_nodes = 23 [(spec.default_int) = 2];
+  // 23 held blobstore_nodes. The current blobstore does not ship in 3.0: it is
+  // being redesigned (tacplus-dev/operator#105, tacplus-dev/blobstore#38).
+  // Reserved, not silently reused.
+  reserved 23;
+  reserved "blobstore_nodes";
 
   // app_services declares replica counts for services that are NOT part of the
   // platform: an application's own services, defined in the application's proto
@@ -240,14 +235,11 @@ message OptionalServices {
   reserved 12;
   reserved "personalauth";
 
-  // blobstore — the platform's binary blob primitive (blobstore.proto): a
-  // two-pod mirror of content-addressed files, with its metadata in stratum
-  // records. blobstore_nodes replicas when enabled, which is 2.
-  //
-  // Disabled by default, and enabling it costs two PersistentVolumeClaims, so a
-  // cluster whose services declare no volume groups should leave it off — with no
-  // group declared it would accept no upload anyway ("no group, no upload").
-  bool blobstore = 13;
+  // 13 held blobstore. The current blobstore does not ship in 3.0: it is being
+  // redesigned (tacplus-dev/operator#105, tacplus-dev/blobstore#38). Reserved,
+  // not silently reused.
+  reserved 13;
+  reserved "blobstore";
 
   // harness — the runtime test harness (D27, clients/harness.proto). Not a
   // service: a suspended CronJob template "harness" running the gate profile,
@@ -258,8 +250,8 @@ message OptionalServices {
 
   // harness_destructive adds the second template, "harness-destructive", which
   // runs the destructive profile (pod kill, PVC wipe) under a Role that may
-  // delete only the named blobstore and kernel pods and blobstore PVCs. Dev
-  // only: never enable it on pilot. Has no effect unless harness is enabled.
+  // delete only named pods and PVCs. Dev only: never enable it on pilot. Has
+  // no effect unless harness is enabled.
   bool harness_destructive = 15;
 }
 
@@ -518,5 +510,7 @@ message RuntimeMemory {
   uint32 eventbus_heap_mib = 3;
   uint32 stratum_heap_mib = 4;
   uint32 redo_limit_mib = 5;
-  uint32 blobstore_limit_mib = 6;
+  // 6 held blobstore_limit_mib, removed with blobstore (tacplus-dev/operator#105).
+  reserved 6;
+  reserved "blobstore_limit_mib";
 }

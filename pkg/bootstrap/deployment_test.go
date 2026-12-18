@@ -278,9 +278,8 @@ func TestOperatorBootstrapNamesItsKernelTokenFile(t *testing.T) {
 // identity (tacplus#262, #78). Kernel alone has none.
 func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
 	cfg := deploymentFixtureConfig()
-	cfg.Topology.BlobstoreNodes = 2
 	cfg.Topology.AppServices = map[string]int32{"widgeter": 1}
-	cfg.OptionalServices = &protoOperator.OptionalServices{Blobstore: true, Oauth: true}
+	cfg.OptionalServices = &protoOperator.OptionalServices{Oauth: true}
 	dc, err := BuildDeployConfigs(writeDeploymentFixture(t, cfg))
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +295,7 @@ func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
 			t.Errorf("%s bootstrap config lacks %q:\n%s", name, want, config)
 		}
 	}
-	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "redo", "blobstore", "widgeter", "stratum-acme", "stratum-people"} {
+	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "redo", "widgeter", "stratum-acme", "stratum-people"} {
 		if !seen[name] {
 			t.Errorf("no %s bootstrap config built (built: %v)", name, seen)
 		}

@@ -98,8 +98,8 @@ func TestSeedChangeRollsKernelPods(t *testing.T) {
 	writeSeed(`delegates:
   - name: opa
     authorized_services: [opa, kernel]
-  - name: blobstore
-    authorized_services: [blobstore, kernel, stratum]
+  - name: mailbox
+    authorized_services: [mailbox, kernel, messaging]
 `)
 	second, err := provider(0)
 	if err != nil {
@@ -110,7 +110,7 @@ func TestSeedChangeRollsKernelPods(t *testing.T) {
 	if secondSecret == firstSecret {
 		t.Fatal("guard: the new delegate did not change kernel's rendered config, so this test cannot observe the checksum")
 	}
-	if !strings.Contains(secondSecret, "blobstore") {
+	if !strings.Contains(secondSecret, "mailbox") {
 		t.Fatalf("guard: the new delegate is not in kernel's rendered config:\n%s", secondSecret)
 	}
 	if want := sha256Hex(secondSecret); secondChecksum != want {

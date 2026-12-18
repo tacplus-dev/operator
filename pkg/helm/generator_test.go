@@ -339,18 +339,17 @@ func TestEventbusReadsOneConfigPerReplica(t *testing.T) {
 // TestEveryWorkloadReadsOneConfigPerReplica pins eventbus's per-replica
 // config for every Deployment and StatefulSet: each pod's bootstrap names the
 // host it advertises (tacplus#1061; BootstrapPods), so gateway1 reads
-// gateway1's and blobstore-1 blobstore1's, never a config shared under the
-// service name. The checksum hashes the same key, or a changed host would not
+// gateway1's and stratum-people-1 stratum-people1's, never a config shared
+// under the service name. The checksum hashes the same key, or a changed host would not
 // roll the pod.
 func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
-		Namespace:        "schematic",
-		OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
+		Namespace: "schematic",
 		Topology: &protoOperator.Topology{
 			KernelNodes:    1,
 			GatewayNodes:   2,
 			OpaNodes:       2,
-			BlobstoreNodes: 2,
+			StratumMembers: 2,
 		},
 	})
 	values := chartFile(t, charts, "values.yaml")
@@ -380,21 +379,21 @@ func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 			t.Errorf("values.yaml has no %s config placeholder\n--- values.yaml ---\n%s", key, values)
 		}
 	}
-	ss := chartFile(t, charts, "templates/blobstore/statefulset.yaml")
+	ss := chartFile(t, charts, "templates/stratum-people/statefulset.yaml")
 	for i := range 2 {
-		cm := chartFile(t, charts, fmt.Sprintf("templates/blobstore/configmap-%d.yaml", i))
-		if !strings.Contains(cm, fmt.Sprintf(`index .Values "blobstore%d" "config"`, i)) {
-			t.Errorf("blobstore configmap-%d must reference the blobstore%d config value\n--- configmap ---\n%s", i, i, cm)
+		cm := chartFile(t, charts, fmt.Sprintf("templates/stratum-people/configmap-%d.yaml", i))
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values "stratum-people%d" "config"`, i)) {
+			t.Errorf("stratum-people configmap-%d must reference the stratum-people%d config value\n--- configmap ---\n%s", i, i, cm)
 		}
-		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "blobstore%d" "config" | sha256sum | quote }}`, i, i)) {
-			t.Errorf("blobstore statefulset checksum/config-%d must hash blobstore%d's config\n--- statefulset ---\n%s", i, i, ss)
+		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "stratum-people%d" "config" | sha256sum | quote }}`, i, i)) {
+			t.Errorf("stratum-people statefulset checksum/config-%d must hash stratum-people%d's config\n--- statefulset ---\n%s", i, i, ss)
 		}
 	}
 	var vals map[string]map[string]any
 	if err := k8syaml.Unmarshal([]byte(values), &vals); err != nil {
 		t.Fatal(err)
 	}
-	for _, svc := range []string{"kernel", "gateway", "opa", "blobstore"} {
+	for _, svc := range []string{"kernel", "gateway", "opa", "stratum-people"} {
 		if _, ok := vals[svc]["config"]; ok {
 			t.Errorf("values.yaml carries a %s config shared under the service name\n--- values.yaml ---\n%s", svc, values)
 		}
@@ -408,6 +407,7 @@ func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 // pod name as instance_id), in the namespace it runs in.
 func TestBootstrapPodsAreTheChartsPods(t *testing.T) {
 	cfg := deploymentConfig("prod")
+	cfg.Topology.StratumMembers = 2
 	g := New("test", "1.2", nil, map[string]bool{"docmanager": true}, nil)
 	got := map[string]BootstrapPod{}
 	for _, p := range g.BootstrapPods(cfg) {
@@ -420,8 +420,8 @@ func TestBootstrapPodsAreTheChartsPods(t *testing.T) {
 		"gateway1":         {Service: "gateway", Workload: "gateway", ConfigKey: "gateway1", AdvertiseHost: "gateway1.tac-prod.svc.cluster.local"},
 		"docmanager-beta0": {Service: "docmanager", Workload: "docmanager-beta", ConfigKey: "docmanager-beta0", AdvertiseHost: "docmanager-beta0.tac-prod-b1c2d3e4.svc.cluster.local"},
 		"redo0":            {Service: "redo", Workload: "redo", ConfigKey: "redo0", AdvertiseHost: "redo-0.redo.tac-prod.svc.cluster.local", InstanceID: "redo-0"},
-		"blobstore1":       {Service: "blobstore", Workload: "blobstore", ConfigKey: "blobstore1", AdvertiseHost: "blobstore-1.blobstore.tac-prod.svc.cluster.local", InstanceID: "blobstore-1"},
 		"stratum-acme0":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme0", AdvertiseHost: "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-0"},
+		"stratum-acme1":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme1", AdvertiseHost: "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-1"},
 		"stratum-people0":  {Service: "stratum", Workload: "stratum-people", ConfigKey: "stratum-people0", AdvertiseHost: "stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local", InstanceID: "stratum-people-0"},
 		"widgeter0":        {Service: "widgeter", Workload: "widgeter", ConfigKey: "widgeter0", AdvertiseHost: "widgeter0.tac-prod.svc.cluster.local"},
 		"eventbus0":        {Service: "eventbus", Workload: "eventbus", ConfigKey: "eventbus0", AdvertiseHost: "eventbus0.tac-prod.svc.cluster.local"},
@@ -1508,9 +1508,8 @@ func TestPersonalauthRendersNowhere(t *testing.T) {
 			EchoNodes:      1,
 			MessagingNodes: 1,
 			MailboxNodes:   1,
-			BlobstoreNodes: 2,
 		},
-		OptionalServices: &protoOperator.OptionalServices{Echo: true, Messaging: true, Mailbox: true, Blobstore: true},
+		OptionalServices: &protoOperator.OptionalServices{Echo: true, Messaging: true, Mailbox: true},
 	})
 	for path := range charts.Files {
 		if strings.Contains(path, "personalauth") {
@@ -1842,13 +1841,11 @@ func TestGenerateRendersNoLoadBalancer(t *testing.T) {
 			Fqdn:      "console.example.net",
 			Port:      443,
 			Topology: &protoOperator.Topology{
-				KernelNodes:    1,
-				GatewayNodes:   1,
-				EventbusNodes:  1,
-				OpaNodes:       1,
-				BlobstoreNodes: 2,
+				KernelNodes:   1,
+				GatewayNodes:  1,
+				EventbusNodes: 1,
+				OpaNodes:      1,
 			},
-			OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
 		}),
 	} {
 		for path, body := range charts.Files {
@@ -1892,112 +1889,6 @@ func TestGenerateRendersNoLetsencrypt(t *testing.T) {
 	gatewayDeploy := chartFile(t, charts, "templates/gateway/deployment.yaml")
 	if strings.Contains(gatewayDeploy, "name: http\n") || strings.Contains(gatewayDeploy, "name: acme\n") {
 		t.Errorf("gateway Deployment declares an http or acme containerPort:\n%s", gatewayDeploy)
-	}
-}
-
-// TestBlobstoreRendersAMirroredStatefulSetPair is the operator half of
-// blob-store-2026-09-25.md: a 2-replica StatefulSet, a PVC per pod, both
-// in-cluster ports published on the headless Service so the pods can dial each
-// other by name, the peer list in the environment, and the config as a Secret.
-//
-// Each assertion is a way this service silently does not work. Rendered as
-// Deployments the pods would have no stable name to mirror to; without the peer
-// port on the HEADLESS Service `blobstore-1.blobstore:8081` would not resolve;
-// without the PVC the blobs would live on an ephemeral filesystem and every write
-// would still succeed.
-func TestBlobstoreRendersAMirroredStatefulSetPair(t *testing.T) {
-	charts := generateTestChart(t, &protoOperator.Config{
-		Namespace: "schematic",
-		Topology: &protoOperator.Topology{
-			KernelNodes:    1,
-			BlobstoreNodes: 2,
-		},
-		OptionalServices: &protoOperator.OptionalServices{Blobstore: true},
-	})
-
-	ss := chartFile(t, charts, "templates/blobstore/statefulset.yaml")
-	if !strings.Contains(ss, "kind: StatefulSet") {
-		t.Fatalf("blobstore must be a StatefulSet:\n%s", ss)
-	}
-	if !strings.Contains(ss, "replicas: 2") {
-		t.Errorf("blobstore must render 2 replicas — the mirror is a pair:\n%s", ss)
-	}
-	if !strings.Contains(ss, "volumeClaimTemplates") {
-		t.Errorf("blobstore must own a volumeClaimTemplate; each pod holds its own copy of every blob:\n%s", ss)
-	}
-	for _, want := range []string{"name: bytes", "name: peer"} {
-		if !strings.Contains(ss, want) {
-			t.Errorf("the StatefulSet is missing container port %q:\n%s", want, ss)
-		}
-	}
-	// The peer list names both pods at their stable per-pod DNS, this pod's own
-	// included: the service picks itself out by hostname. It is blobstore's
-	// Config.peers (BlobstorePeers, blobstore#10), not env (#17).
-	if strings.Contains(ss, "BLOBSTORE_PEERS") {
-		t.Errorf("the StatefulSet carries BLOBSTORE_PEERS; peers are blobstore's Config.peers:\n%s", ss)
-	}
-	peers := BlobstorePeers("schematic", 2)
-	if want := []string{"blobstore-0.blobstore.schematic.svc.cluster.local:8081", "blobstore-1.blobstore.schematic.svc.cluster.local:8081"}; strings.Join(peers, ",") != strings.Join(want, ",") {
-		t.Errorf("BlobstorePeers = %v, want %v", peers, want)
-	}
-
-	headless := chartFile(t, charts, "templates/blobstore/service-headless.yaml")
-	if !strings.Contains(headless, "clusterIP: None") {
-		t.Errorf("blobstore has no headless Service, so per-pod DNS would not exist:\n%s", headless)
-	}
-	for _, want := range []string{"name: peer", "port: 8081", "name: bytes", "port: 8080"} {
-		if !strings.Contains(headless, want) {
-			t.Errorf("the headless Service is missing %q — a peer could not reach that port:\n%s", want, headless)
-		}
-	}
-
-	// The gateway reaches the bytes port through the per-replica ClusterIP Service.
-	svc := chartFile(t, charts, "templates/blobstore/service-0.yaml")
-	if !strings.Contains(svc, "name: bytes") || !strings.Contains(svc, "port: 8080") {
-		t.Errorf("the per-replica Service does not publish the bytes port; the gateway could not proxy /b/:\n%s", svc)
-	}
-
-	// blobstore's config is a plain ConfigMap. It carries no key material: the
-	// upload token is raw randomness verified by a record lookup, so there is no
-	// signing key to package. It WAS a Secret when it carried token_hmac_key, and
-	// that field no longer exists (decided 2026-09-27).
-	cm := chartFile(t, charts, "templates/blobstore/configmap-0.yaml")
-	if !strings.Contains(cm, "kind: ConfigMap") {
-		t.Errorf("blobstore's config is not a ConfigMap:\n%s", cm)
-	}
-	if _, ok := charts.Files["templates/blobstore/secret-0.yaml"]; ok {
-		t.Error("blobstore's config is still packaged as a Secret; it holds no key material")
-	}
-	// And no chart file names a signing key for it anywhere.
-	for path, body := range charts.Files {
-		if strings.Contains(string(body), "token_hmac_key") || strings.Contains(string(body), "tokenHmacKey") {
-			t.Errorf("%s references an upload-token signing key; no such key exists", path)
-		}
-	}
-
-	// Nothing is exposed outside the cluster: neither byte path has a
-	// LoadBalancer, because the gateway owns the edge.
-	for path, body := range charts.Files {
-		if strings.Contains(path, "blobstore") && strings.Contains(string(body), "type: LoadBalancer") {
-			t.Errorf("%s exposes blobstore outside the cluster; the gateway is the only route to it", path)
-		}
-	}
-}
-
-// TestBlobstoreRendersNothingWhenDisabled — it costs two PersistentVolumeClaims,
-// so a cluster that has not asked for it must not get them.
-func TestBlobstoreRendersNothingWhenDisabled(t *testing.T) {
-	charts := generateTestChart(t, &protoOperator.Config{
-		Namespace: "schematic",
-		Topology: &protoOperator.Topology{
-			KernelNodes:    1,
-			BlobstoreNodes: 2,
-		},
-	})
-	for path := range charts.Files {
-		if strings.Contains(path, "blobstore") {
-			t.Errorf("blobstore rendered %s while optional_services.blobstore is false", path)
-		}
 	}
 }
 

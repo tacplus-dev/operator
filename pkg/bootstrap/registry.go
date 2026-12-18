@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -59,39 +58,8 @@ type registryService struct {
 	// means this tenant-owned service runs as exactly one instance, in that
 	// tenant, instead of one per configured tenant. Empty (the proto3 default,
 	// and what every entry in today's registry carries) means per-tenant.
-	PinnedTenant string `json:"pinned_tenant"`
-	// VolumeGroups mirrors ServiceInfo.volume_groups, which tacplus emits from
-	// the service-level (spec.volume_group) annotations. Each entry is one blob
-	// store volume group this service owns; the operator renders the union of
-	// every service's entries into blobstore's own config, because a group is
-	// declared at build time by its consumer and never created at runtime.
-	VolumeGroups []registryVolumeGroup `json:"volume_groups"`
-	Rpcs         []registryRPC         `json:"rpcs"`
-}
-
-type registryVolumeGroup struct {
-	Name             string         `json:"name"`
-	MaxBlobBytes     registryUint64 `json:"max_blob_bytes"`
-	ContentTypes     []string       `json:"content_types"`
-	TenantQuotaBytes registryUint64 `json:"tenant_quota_bytes"`
-}
-
-// registryUint64 accepts both forms registry.schema.json permits for a 64-bit
-// field: protojson writes it as a quoted string (every int_value in today's
-// registry.json is quoted), while the schema also allows a bare JSON number.
-type registryUint64 uint64
-
-func (v *registryUint64) UnmarshalJSON(data []byte) error {
-	text := strings.Trim(string(data), `"`)
-	if text == "" || text == "null" {
-		return nil
-	}
-	n, err := strconv.ParseUint(text, 10, 64)
-	if err != nil {
-		return fmt.Errorf("parsing %s as uint64: %w", data, err)
-	}
-	*v = registryUint64(n)
-	return nil
+	PinnedTenant string        `json:"pinned_tenant"`
+	Rpcs         []registryRPC `json:"rpcs"`
 }
 
 type registryClientDep struct {

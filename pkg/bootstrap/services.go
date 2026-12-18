@@ -26,7 +26,6 @@ var kernelAuthenticatedServiceNames = map[string]bool{
 	"echo":      true,
 	"messaging": true,
 	"mailbox":   true,
-	"blobstore": true,
 	// redo, deployed with stratum: one /system instance.
 	"redo": true,
 }
@@ -251,9 +250,6 @@ func DeployedKernelAuthServices(cfg *protoOperator.Config) []string {
 	}
 	if opt.GetMailbox() && topo.GetMailboxNodes() > 0 {
 		out = append(out, "mailbox")
-	}
-	if opt.GetBlobstore() && topo.GetBlobstoreNodes() > 0 {
-		out = append(out, "blobstore")
 	}
 	// The application's own services, declared by name rather than by a proto
 	// field the platform had to add for them.

@@ -58,7 +58,7 @@ func testVersion(secret string, n int) string {
 
 // pinnedProjects are the images the fixture's deployment renders, each pinned
 // by digest in its images.yaml.
-var pinnedProjects = []string{"kernel", "gateway", "eventbus", "oauth", "opa", "stratum", "redo", "llmproxy", "blobstore", "mailbox", "echo", "coop"}
+var pinnedProjects = []string{"kernel", "gateway", "eventbus", "oauth", "opa", "stratum", "redo", "llmproxy", "mailbox", "echo", "coop"}
 
 // uniConfigFixture is a config dir as a deployment commits it plus the secrets
 // its versions hold: the kmaker fixture's operator.yaml and crypto.yaml, every
@@ -1524,7 +1524,7 @@ func TestRuntimeMemoryValidation(t *testing.T) {
 	}
 	for _, budget := range []map[string]any{
 		{"kernel_heap_mib": 1024}, {"eventbus_heap_mib": 2048}, {"stratum_heap_mib": 2048},
-		{"redo_limit_mib": 512}, {"blobstore_limit_mib": 512},
+		{"redo_limit_mib": 512},
 		{"kernel_heap_mib": 128, "java_initial_mib": 256},
 	} {
 		doc := editUniConfig(t, func(d map[string]any) { child(d, "operator")["runtime_memory"] = budget })

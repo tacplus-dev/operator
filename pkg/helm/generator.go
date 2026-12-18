@@ -476,38 +476,6 @@ func StratumMemberHost(cfg *protoOperator.Config, tenant string, i int32) string
 	return deployment.ServiceHost(fmt.Sprintf("%s-%d.%s", name, i, name), deployment.TenantNamespaceOf(cfg, tenant))
 }
 
-// blobstore's two in-cluster ports, which are `Config.http_listener`'s and
-// `Config.peer_listener`'s defaults in blobstore.proto. They are stated here, not
-// derived: the chart has to publish them before any config is delivered, and a
-// port the chart and the service disagree about is a listener nothing can reach.
-//
-// NEITHER IS EXPOSED OUTSIDE THE CLUSTER. The gateway holds the edge and proxies
-// `/upload/` and `/b/` to the bytes port; the peer port is dialled only by the
-// other blobstore pod, at its stable per-pod DNS name.
-const (
-	blobstoreBytesPort = 8080
-	blobstorePeerPort  = 8081
-)
-
-// BlobstorePeers is blobstore's Config.peers: the peer-listener address of
-// EVERY replica, this pod's own included, from the StatefulSet's stable per-pod
-// DNS.
-//
-// The service picks itself out of the list by hostname and treats the remainder
-// as its peer, so the list is deliberately complete rather than per-pod, which
-// is what lets one config serve both pods. It is blobstore's typed Config, the
-// only path for it (blobstore#10; the uni-config, #17): no env var carries it.
-func BlobstorePeers(ns string, replicas int32) []string {
-	var peers []string
-	for i := int32(0); i < replicas; i++ {
-		// <pod>.<headless service>:<peer port>. A StatefulSet's pods are
-		// blobstore-0, blobstore-1 and its headless Service is "blobstore" — NOT
-		// the blobstore0 form a Deployment uses.
-		peers = append(peers, fmt.Sprintf("%s:%d", deployment.ServiceHost(fmt.Sprintf("blobstore-%d.blobstore", i), ns), blobstorePeerPort))
-	}
-	return peers
-}
-
 // appServiceNames returns the application's service names in sorted order, so
 // chart output is deterministic. Declared here rather than imported from
 // bootstrap: bootstrap depends on helm, and the reverse would be a cycle.
@@ -564,8 +532,6 @@ type serviceSpec struct {
 	// Service, which is what makes a port reachable at a pod's stable DNS name.
 	//
 	// IN-CLUSTER ONLY, every one of them: nothing here reaches the edge Service.
-	// Added for blobstore, which needs two (its byte listener, which the
-	// gateway proxies, and its peer listener, which only the other pod dials).
 	NamedPorts []namedPort
 	// SkipProbes, if true, omits the readiness and liveness probes from the Deployment.
 	// Use for services that do not expose a health-check endpoint.
@@ -1190,13 +1156,11 @@ func cloneTopology(t *protoOperator.Topology) *protoOperator.Topology {
 		EchoNodes:      t.EchoNodes,
 		MessagingNodes: t.MessagingNodes,
 		MailboxNodes:   t.MailboxNodes,
-		BlobstoreNodes: t.BlobstoreNodes,
 		// Carry the app's services. A field-by-field clone silently drops
 		// anything added later — which is the failure mode a fixed-field message
-		// invites, and it dropped app_services on the first attempt. It dropped
-		// blobstore_nodes on this one too, so the warning is doing its job as a
-		// warning and not as a fix: a `proto.Clone` here would end the class, and
-		// changing it is outside what this change is for.
+		// invites, and it dropped app_services on the first attempt. The warning
+		// is doing its job as a warning and not as a fix: a `proto.Clone` here
+		// would end the class.
 		AppServices: t.AppServices,
 	}
 }
@@ -1390,43 +1354,6 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 				Key:            mailboxKey,
 				GitLabVariable: "CREW_MAIL_SA_KEY_JSON",
 			}}}))
-	}
-
-	// blobstore — the platform's binary blob primitive. Disabled by default.
-	//
-	// A STATEFULSET WITH A PVC PER POD, and the only service of that shape that is
-	// not a Hazelcast cluster. The reasons are different from kernel's and
-	// stratum's: it needs stable per-pod DNS because the pods MIRROR to each other
-	// by name (blob-store-2026-09-25.md R2 — an upload is acked only when both pods
-	// have the bytes), and it needs a volumeClaimTemplate because each pod holds its
-	// own full copy of the files. As per-replica Deployments they would have no
-	// stable name to dial and the peers could not find each other.
-	//
-	// ConfigHasKeyMaterial is deliberately NOT set. blobstore's config carries no
-	// key material at all — its upload token is raw randomness verified by a
-	// record lookup, not something signed — so a ConfigMap is the honest
-	// packaging. It once carried token_hmac_key and was a Secret for that reason;
-	// that key does not exist any more (decided 2026-09-27).
-	//
-	// Storage 20Gi is a starting point and is the one number here that is a guess:
-	// it is the mirrored copy of every blob every tenant holds, so it is the field
-	// to grow first. Growing it is supported — reconcileImmutableStatefulSetFields
-	// expands the live PVCs and recreates the StatefulSet — and shrinking it is not.
-	if opt.GetBlobstore() && topo.GetBlobstoreNodes() > 0 {
-		svcs = append(svcs, withKernelServiceAuth(serviceSpec{
-			Name: "blobstore", Replicas: topo.BlobstoreNodes, Image: g.imageRef(cfg, "blobstore"),
-			HasGRPC: true, ListenPort: 8443,
-			HasPVC: true, Storage: "20Gi", IsStatefulSet: true,
-			NamedPorts: []namedPort{
-				{Name: "bytes", Port: blobstoreBytesPort},
-				{Name: "peer", Port: blobstorePeerPort},
-			},
-			// Measured nowhere yet: this service streams bytes through a 64 KiB
-			// buffer and holds no working set, so its memory is the Go runtime plus
-			// one buffer per in-flight upload. Sized like the other small Go
-			// services until a live cluster says otherwise.
-			MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: memory.GetBlobstoreLimitMib(),
-		}))
 	}
 
 	// The application's own services.
@@ -2538,8 +2465,8 @@ spec:
 		}
 		// A StatefulSet's headless Service is what makes `<pod>.<service>:<port>`
 		// resolve, so a port a PEER dials has to be here and not only on the
-		// per-replica ClusterIP Service. blobstore's mirror addresses its peer
-		// exactly that way.
+		// per-replica ClusterIP Service. kernel's members address each other
+		// exactly that way (its member port).
 		for _, np := range svc.NamedPorts {
 			hazelcastHeadless += fmt.Sprintf(`  - name: %s
     port: %d

@@ -459,22 +459,10 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		return nil, err
 	}
 
-	// blobstore is a StatefulSet on the generic chassis: its members' config
-	// Secrets differ only in their pod's own fields, as stratum's do.
-	blobstoreConfigYAML, err := buildSvc("blobstore", func(fields map[string]any) {
-		if cfg.GetOptionalServices().GetBlobstore() && cfg.GetTopology().GetBlobstoreNodes() > 0 {
-			fields["peers"] = helm.BlobstorePeers(ns, cfg.GetTopology().GetBlobstoreNodes())
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	for name, data := range map[string][]byte{
 		"echo": echoConfigYAML, "messaging": messagingConfigYAML, "mailbox": mailboxConfigYAML,
 		"gateway": gatewayConfigYAML, "eventbus": eventbusConfigYAML, "oauth": oauthConfigYAML,
 		"opa": opaConfigYAML, stratumServiceName: stratumConfigYAML, redoServiceName: redoConfigYAML,
-		"blobstore": blobstoreConfigYAML,
 	} {
 		bases[name] = data
 	}
