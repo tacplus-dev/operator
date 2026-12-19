@@ -1,6 +1,10 @@
 package deployment
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -53,9 +57,6 @@ func TestNamespaces(t *testing.T) {
 	}
 	if got := TenantNamespace("prod", "a1b2c3d4"); got != "tac-prod-a1b2c3d4" {
 		t.Errorf("TenantNamespace(prod, a1b2c3d4) = %q, want tac-prod-a1b2c3d4", got)
-	}
-	if got := TenantNamespace("prod", PeopleTid); got != "tac-prod-00000001" {
-		t.Errorf("people's namespace = %q, want tac-prod-00000001", got)
 	}
 }
 
@@ -119,9 +120,12 @@ func TestValidateConfig(t *testing.T) {
 		cfgWith("prod", []string{"acme", "beta"}, map[string]string{"acme": "a1b2c3d4", "beta": "b1c2d3e4"}),
 		{Deployment: "prod", Namespace: "schematic"}, // namespace's default
 		{Deployment: "prod", Namespace: "tac-prod"},
-		// A reserved tenant may be listed (a service pinned to it), with its
+		// The reserved tenant may be listed (a service pinned to it), with its
 		// reserved tid or none.
-		cfgWith("prod", []string{"people", "restore"}, map[string]string{"people": PeopleTid}),
+		cfgWith("prod", []string{"restore"}, map[string]string{"restore": RestoreTid}),
+		cfgWith("prod", []string{"restore"}, nil),
+		// people is an ordinary tenant: it needs a tid like any other (kernel#142).
+		cfgWith("prod", []string{"people"}, map[string]string{"people": "peop0001"}),
 	}
 	for _, cfg := range ok {
 		if err := Validate(cfg); err != nil {
@@ -136,7 +140,9 @@ func TestValidateConfig(t *testing.T) {
 		"all-digit tid":          cfgWith("prod", []string{"acme"}, map[string]string{"acme": "12345678"}),
 		"shared tid":             cfgWith("prod", []string{"acme", "beta"}, map[string]string{"acme": "a1b2c3d4", "beta": "a1b2c3d4"}),
 		"tid for no tenant":      cfgWith("prod", []string{"acme"}, map[string]string{"acme": "a1b2c3d4", "gone": "b1c2d3e4"}),
-		"people's tid changed":   cfgWith("prod", []string{"people"}, map[string]string{"people": "a1b2c3d4"}),
+		"restore's tid changed":  cfgWith("prod", []string{"restore"}, map[string]string{"restore": "a1b2c3d4"}),
+		"people without tid":     cfgWith("prod", []string{"people"}, nil),
+		"people's old tid":       cfgWith("prod", []string{"people"}, map[string]string{"people": "00000001"}),
 		"bad tid, no deployment": {Tenants: []string{"acme"}, TenantIds: map[string]string{"acme": "a1b2"}},
 	}
 	for name, cfg := range bad {
@@ -146,10 +152,10 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
-func TestTenantNamespacesIncludeTheReservedTenants(t *testing.T) {
+func TestTenantNamespacesIncludeTheReservedTenant(t *testing.T) {
 	cfg := cfgWith("prod", []string{"acme"}, map[string]string{"acme": "a1b2c3d4"})
 	got := TenantTids(cfg)
-	want := map[string]string{"acme": "a1b2c3d4", PeopleTenant: PeopleTid, RestoreTenant: RestoreTid}
+	want := map[string]string{"acme": "a1b2c3d4", RestoreTenant: RestoreTid}
 	if len(got) != len(want) {
 		t.Fatalf("TenantTids = %v, want %v", got, want)
 	}
@@ -185,5 +191,38 @@ func TestPigeonsNamespaces(t *testing.T) {
 	// Without a deployment there are no tenant namespaces to run pigeons in.
 	if got := PigeonsNamespaces(&protoOperator.Config{Tenants: []string{"acme"}}, ""); len(got) != 0 {
 		t.Errorf("without a deployment, PigeonsNamespaces = %v, want none", got)
+	}
+}
+
+// No operator source names people as a built-in tenant (kernel#142): a
+// personal identity tenant is one the fleet declares, under any name. Tests
+// and the generated tacplus tree are not scanned; "people" stays an ordinary
+// word.
+func TestNoSourceNamesABuiltInPeopleTenant(t *testing.T) {
+	hardwired := regexp.MustCompile("(?i)people_?(tenant|tid)|tenants/people|stratum-people|\\b00000001\\b|[\"'`]people[\"'`]")
+	scanned := 0
+	for _, dir := range []string{"cmd", "pkg", "proto", "helm", "scripts"} {
+		root := filepath.Join("..", "..", dir)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			// registry.json is the generated registry `just generate` copies in (gitignored).
+			if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") || d.Name() == "registry.json" {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, m := range hardwired.FindAll(data, -1) {
+				t.Errorf("%s names %s", path, m)
+			}
+			scanned++
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scanned < 50 {
+		t.Fatalf("scanned %d files", scanned)
 	}
 }

@@ -210,7 +210,6 @@ func TestApproveTenantRefusesAndChangesNothing(t *testing.T) {
 		name, tenant, request, wantErr string
 	}{
 		{"invalid name", "Beta_1", "providers: []\n", "tenant name"},
-		{"reserved name", "people", "providers: []\n", "reserved"},
 		{"existing tenant", "acme", "providers: []\n", "already a tenant"},
 		{"object name too long", strings.Repeat("b", 60), "providers: []\n", "object name"},
 		{"no request", "beta", "", "no request"},

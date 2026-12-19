@@ -411,14 +411,13 @@ const RedoDataDir = "/var/lib/redo"
 const StratumJournalDir = "/var/lib/stratum"
 
 // StratumTenants are the tenants that get a Stratum of their own, in order:
-// every tenant cfg lists, once, but the reserved restore tenant, and then the
-// reserved people tenant when cfg does not list it. restore has none: nothing
-// runs in it since redo left it for /system (Jody, 2026-11-07). people always
-// has one.
+// every tenant cfg lists, once, but the reserved restore tenant. restore has
+// none: nothing runs in it since redo left it for /system (Jody, 2026-11-07).
+// A personal identity tenant is one cfg lists, like any other (kernel#142).
 func StratumTenants(cfg *protoOperator.Config) []string {
 	seen := map[string]bool{deployment.RestoreTenant: true}
 	var out []string
-	for _, t := range append(append([]string{}, cfg.GetTenants()...), deployment.PeopleTenant) {
+	for _, t := range cfg.GetTenants() {
 		if seen[t] {
 			continue
 		}
@@ -1346,8 +1345,8 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// tenants; until then it renders as before.
 	//
 	// It was Stratum's durability (decisions/stratum-per-tenant-2026-10-25.md in
-	// tacplus-dev/roadmap), so it is rendered whenever Stratum is: always, as
-	// the people tenant always has a Stratum. One /system instance, redo, in
+	// tacplus-dev/roadmap), and it is still rendered always, whatever tenants
+	// the fleet lists. One /system instance, redo, in
 	// the platform namespace, never replicated: every tenant's Stratum calls it
 	// (tenant -> /system), and it keeps their logs apart by the caller's tid
 	// (Jody, 2026-11-07, decisions/s2s-never-crosses-tenants-2026-10-31.md,

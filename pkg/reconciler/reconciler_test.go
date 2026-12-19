@@ -1240,7 +1240,7 @@ func TestReconcileRefusesAStatefulSetGainingClaimTemplates(t *testing.T) {
 			"meta.helm.sh/release-namespace": platformNs,
 		}
 		switch live.Name {
-		case "stratum-acme", "stratum-people":
+		case "stratum-acme":
 			live.Spec.VolumeClaimTemplates = nil
 		case "kernel":
 			live.Spec.ServiceName = "kernel-old"
@@ -1260,7 +1260,7 @@ func TestReconcileRefusesAStatefulSetGainingClaimTemplates(t *testing.T) {
 	if err == nil {
 		t.Fatal("reconciling Stratum sets gaining claims: no error, want a refusal")
 	}
-	for _, want := range []string{"kubectl delete statefulset -n " + tenantNs + " stratum-acme)", "kubectl delete statefulset -n tac-prod-00000001 stratum-people)"} {
+	for _, want := range []string{"kubectl delete statefulset -n " + tenantNs + " stratum-acme)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not name %q", err, want)
 		}
@@ -1271,7 +1271,7 @@ func TestReconcileRefusesAStatefulSetGainingClaimTemplates(t *testing.T) {
 }
 
 // generatedTestChart loads the chart the generator actually emits for a
-// one-kernel topology (and the people tenant's one-member stratum).
+// one-kernel topology.
 func generatedTestChart(t *testing.T) *helmchart.Chart {
 	t.Helper()
 	charts, err := helm.New("test", "1.2", nil, nil, nil).Generate(&protoOperator.Config{

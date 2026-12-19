@@ -154,7 +154,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	}
 	// stratum's local_journal is where the chart mounts each member's own claim
 	// (stratum#87): a Stratum without it refuses to start, and every tenant
-	// has one (people always), so its holder entry must be there. The operator
+	// has one, so its holder entry must be there. The operator
 	// owns all of it: the claim's mount and the quorum are the chart's.
 	sc := kernelConfig.Configs.StratumConfig
 	if sc == nil {
@@ -631,10 +631,6 @@ func addBootstrapTenants(kernelConfig *protoKernel.Config, cfg *protoOperator.Co
 	}
 	for _, t := range kernelConfig.GetTenants() {
 		switch t.GetName() {
-		case deployment.PeopleTenant:
-			if t.GetTid() != "" && t.GetTid() != deployment.PeopleTid {
-				return fmt.Errorf("people has a fixed tenant ID")
-			}
 		case deployment.RestoreTenant:
 			return fmt.Errorf("restore cannot be configured as a bootstrap tenant")
 		default:
@@ -658,8 +654,6 @@ func addBootstrapTenants(kernelConfig *protoKernel.Config, cfg *protoOperator.Co
 				return fmt.Errorf("platform delegate %q cannot carry a tenant ID", d.GetName())
 			}
 			continue
-		case deployment.PeopleTenant:
-			expected = deployment.PeopleTid
 		case deployment.RestoreTenant:
 			expected = deployment.RestoreTid
 		default:
@@ -731,7 +725,8 @@ func ServiceConfigValues(dc *DeployConfigs) map[string]interface{} {
 // BuildDeployConfigs(cfgDir), with the chart's gateway count, on each invocation. If cfgDir is empty or the
 // config directory is not yet fully initialized, it returns nil values (no override).
 //
-// records, when non-nil, returns kernel's ConfigState as of this pass. The
+// records, when non-nil, returns kernel's ConfigState as of this pass, nil
+// until kernel's records have been read. The
 // tenants it records that operator.yaml does not list (recordTenants) get
 // their kernel delegates in memory and come back as ServiceConfigs.Tenants for
 // the chart; nothing is written to the config dir for them.
@@ -740,12 +735,9 @@ func NewServiceConfigProvider(cfgDir string, records func() *protoKernel.ConfigS
 		return newServiceConfigProvider(cfgDir, nil, false)
 	}
 	return newServiceConfigProvider(cfgDir, func() (*protoKernel.ConfigState, error) {
-		// Legacy ConfigState always contains people after the initial read.
-		state := records()
-		if len(state.GetTenants()) == 0 {
-			return nil, nil
-		}
-		return state, nil
+		// nil until kernel's records are read; a read may hold no tenant at all
+		// (no tenant is built in, kernel#142).
+		return records(), nil
 	}, false)
 }
 

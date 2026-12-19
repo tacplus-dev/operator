@@ -45,7 +45,7 @@ func TestEveryServiceReadsItsBootstrapAtTheFixedPath(t *testing.T) {
 	}
 	for _, name := range []string{
 		"kernel", "gateway", "eventbus", "oauth", "opa", "redo", "messaging", "mailbox",
-		"stratum-acme", "stratum-beta", "stratum-people", "docmanager-acme", "docmanager-beta", "widgeter",
+		"stratum-acme", "stratum-beta", "docmanager-acme", "docmanager-beta", "widgeter",
 	} {
 		if !seen[name] {
 			t.Errorf("%s: not rendered with its bootstrap at %s", name, bootstrapConfigPath)

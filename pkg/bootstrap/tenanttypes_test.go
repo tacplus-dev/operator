@@ -39,6 +39,19 @@ func typedFixtureConfig() *protoOperator.Config {
 	return cfg
 }
 
+// personalFixtureConfig is typedFixtureConfig with a third type, people, a
+// protected singleton carrying personal_identity and running no service, and
+// its tenant, people (kernel#142).
+func personalFixtureConfig() *protoOperator.Config {
+	cfg := typedFixtureConfig()
+	cfg.Tenants = append(cfg.Tenants, "people")
+	cfg.TenantIds["people"] = "peop0001"
+	cfg.TenantTypes = append(cfg.TenantTypes, &protoTenantTypes.TenantType{
+		Name: "people", Singleton: true, Protected: true, PersonalIdentity: true, Selection: fixed})
+	cfg.TenantTyping["people"] = &protoOperator.TenantTyping{TenantType: "people"}
+	return cfg
+}
+
 // buildKernelConfig builds cfg's deployment and returns node 0's kernel
 // bootstrap, as kernel reads it.
 func buildKernelConfig(t *testing.T, cfg *protoOperator.Config) *protoKernel.Config {
@@ -55,8 +68,7 @@ func buildKernelConfig(t *testing.T, cfg *protoOperator.Config) *protoKernel.Con
 }
 
 // The tenant types operator.yaml declares are kernel's, as declared, and each
-// typed tenant's bootstrap entry carries its type and selection. People takes
-// none.
+// typed tenant's bootstrap entry carries its type and selection.
 func TestTenantTypesRenderIntoKernelConfig(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	cfg := typedFixtureConfig()
@@ -73,7 +85,6 @@ func TestTenantTypesRenderIntoKernelConfig(t *testing.T) {
 	for name, want := range map[string]*protoKernel.BootstrapTenant{
 		"acme":   {TenantType: "team", Services: []string{"tenantecho"}},
 		"globex": {TenantType: "home"},
-		"people": {},
 	} {
 		got, ok := tenants[name]
 		if !ok || got.GetTenantType() != want.GetTenantType() || !slices.Equal(got.GetServices(), want.GetServices()) {
@@ -115,10 +126,37 @@ func TestTenantTypesAreValidatedAtAssembly(t *testing.T) {
 		{"a typing for a tenant the fleet does not have", func(c *protoOperator.Config) {
 			c.TenantTyping["initech"] = &protoOperator.TenantTyping{TenantType: "team", Services: []string{"mailbox"}}
 		}, `tenant_typing: "initech" is not one of tenants`},
-		{"a typing for the reserved people tenant", func(c *protoOperator.Config) {
-			c.Tenants = append(c.Tenants, "people")
+		{"a typing for the reserved restore tenant", func(c *protoOperator.Config) {
+			c.Tenants = append(c.Tenants, "restore")
+			c.TenantTyping["restore"] = &protoOperator.TenantTyping{TenantType: "team", Services: []string{"mailbox"}}
+		}, `tenant_typing: "restore" is reserved and takes no type`},
+		{"a personal identity type that is not a singleton", func(c *protoOperator.Config) {
+			c.TenantTypes[2].Singleton = false
+		}, `tenant_types: "people" carries personal_identity and so must be singleton and protected`},
+		{"a personal identity type that is not protected", func(c *protoOperator.Config) {
+			c.TenantTypes[2].Protected = false
+		}, `tenant_types: "people" carries personal_identity and so must be singleton and protected`},
+		{"two personal identity types", func(c *protoOperator.Config) {
+			c.TenantTypes[0].PersonalIdentity = true
+		}, `tenant_types: home, people all carry personal_identity; at most one type may`},
+		{"a personal identity tenant named otherwise", func(c *protoOperator.Config) {
+			delete(c.TenantTyping, "people")
+			c.TenantTyping["acme"] = &protoOperator.TenantTyping{TenantType: "people"}
+		}, `tenant_typing: "acme": tenant type "people" carries personal_identity: its tenant is "people"`},
+		{"a personal identity type with no tenant", func(c *protoOperator.Config) {
+			c.Tenants = slices.DeleteFunc(c.Tenants, func(t string) bool { return t == "people" })
+			delete(c.TenantIds, "people")
+			delete(c.TenantTyping, "people")
+		}, `tenant_types: "people" carries personal_identity: tenants must list "people", typed "people"`},
+		{"a personal identity type named after a reserved tag", func(c *protoOperator.Config) {
+			c.TenantTypes[2].Name = "users"
+		}, `tenant_types: "users" carries personal_identity, but /tenants/users is not a valid tenant namespace`},
+		{"a personal identity type whose namespace is not canonical", func(c *protoOperator.Config) {
+			c.TenantTypes[2].Name = "people "
+		}, `tenant_types: "people " carries personal_identity, but /tenants/people  is not a valid tenant namespace: it normalises to /tenants/people`},
+		{"the personal identity tenant typed as another type", func(c *protoOperator.Config) {
 			c.TenantTyping["people"] = &protoOperator.TenantTyping{TenantType: "home"}
-		}, `tenant_typing: "people" is reserved and takes no type`},
+		}, `tenant_types: "people" carries personal_identity: tenants must list "people", typed "people"`},
 		{"a typing naming an undeclared type", func(c *protoOperator.Config) {
 			c.TenantTyping["acme"].TenantType = "customer"
 		}, `tenant_typing: "acme": tenant type "customer" is not declared`},
@@ -139,7 +177,7 @@ func TestTenantTypesAreValidatedAtAssembly(t *testing.T) {
 		}, `tenant_typing: "acme": service "mailbox" is selected twice`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := typedFixtureConfig()
+			cfg := personalFixtureConfig()
 			tc.mutate(cfg)
 			_, err := BuildDeployConfigs(writeDeploymentFixture(t, cfg))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -163,5 +201,39 @@ func TestTenantTypingReachesAListedEntry(t *testing.T) {
 	contradicted := &protoKernel.Config{Tenants: []*protoKernel.BootstrapTenant{{Name: "acme", TenantType: "home"}}}
 	if err := addBootstrapTenants(contradicted, cfg); err == nil || !strings.Contains(err.Error(), `tenant "acme"`) {
 		t.Errorf("addBootstrapTenants err = %v, want a contradiction for acme", err)
+	}
+}
+
+// The personal identity tenant is an ordinary bootstrap tenant: its type, as
+// declared, and the tid the fleet gives it, never a reserved one. Without the
+// role nothing named people is rendered (kernel#142).
+func TestThePersonalIdentityTenantRendersAsDeclared(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	kernel := buildKernelConfig(t, personalFixtureConfig())
+	var people *protoKernel.BootstrapTenant
+	for _, tenant := range kernel.GetTenants() {
+		if tenant.GetName() == "people" {
+			people = tenant
+		}
+	}
+	if people.GetTenantType() != "people" || people.GetTid() != "peop0001" {
+		t.Errorf("kernel people = %v, want type people with tid peop0001", people)
+	}
+	// Its own Stratum, in its own namespace, as any listed tenant's.
+	want := []string{
+		"stratum-people-0.stratum-people.tac-prod-peop0001.svc.cluster.local:5001",
+		"stratum-people-1.stratum-people.tac-prod-peop0001.svc.cluster.local:5001",
+		"stratum-people-2.stratum-people.tac-prod-peop0001.svc.cluster.local:5001",
+	}
+	if !slices.Equal(people.GetStratumSeedMembers(), want) {
+		t.Errorf("kernel people stratum_seed_members = %v, want %v", people.GetStratumSeedMembers(), want)
+	}
+	if got := kernel.GetTenantTypes()[2]; !got.GetPersonalIdentity() {
+		t.Errorf("kernel tenant_types[2] = %v, want personal_identity", got)
+	}
+	for _, tenant := range buildKernelConfig(t, typedFixtureConfig()).GetTenants() {
+		if tenant.GetName() == "people" {
+			t.Errorf("kernel bootstrap tenants include %v with no personal identity type declared", tenant)
+		}
 	}
 }

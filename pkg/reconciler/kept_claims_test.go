@@ -82,8 +82,8 @@ func TestTheSharedStratumsClaimsAreKept(t *testing.T) {
 			}
 		}
 	}
-	if len(claims) != 1+1+3+3 {
-		t.Fatalf("expected kernel's, redo's and stratum-acme's and stratum-people's 3 members' claims, got %d", len(claims))
+	if len(claims) != 1+1+3 {
+		t.Fatalf("expected kernel's, redo's and stratum-acme's 3 members' claims, got %d", len(claims))
 	}
 	for i := range 3 {
 		claims = append(claims, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{

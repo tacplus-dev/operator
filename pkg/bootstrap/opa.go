@@ -447,8 +447,10 @@ default roles := set()
 ` + personRoleRule
 
 // personRoleRule gives role "person" to a login kernel mints a personal token
-// for: one from Apple, Google or a Microsoft directory that no tenant routes.
-// The issuers are the ones kernel's PeopleTenant.providerForIssuer recognises —
+// for: one from Apple, Google or a Microsoft directory that no tenant routes,
+// which kernel mints only when the fleet declares a personal identity tenant
+// (kernel#142) and refuses otherwise.
+// The issuers are the ones kernel's PersonalIdentityTenant.providerForIssuer recognises —
 // a Microsoft token's iss names its directory, never the common endpoint. A
 // person routed into a tenant resolves a namespace, so this rule and the
 // tenant's "user" rules never match the same caller. The application's

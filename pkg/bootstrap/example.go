@@ -874,7 +874,7 @@ func EnsureServiceDelegates(cfgDir string, cfg *protoOperator.Config) error {
 		svc := inst.Service
 		required := sd.authorizedServicesFor(svc)
 		tid := cfg.GetTenantIds()[inst.Tenant]
-		if inst.Tenant != "" && inst.Tenant != deployment.PeopleTenant && inst.Tenant != deployment.RestoreTenant {
+		if inst.Tenant != "" && inst.Tenant != deployment.RestoreTenant {
 			if err := deployment.ValidateTenantTid(inst.Tenant, tid); err != nil {
 				return fmt.Errorf("set tenant_ids before issuing delegates: %w", err)
 			}

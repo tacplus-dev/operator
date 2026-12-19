@@ -352,7 +352,7 @@ topology:
 }
 
 // Stratum is per tenant (#2): one delegate per tenant that has a Stratum,
-// every listed tenant but restore, and people, each with its tenant's
+// every listed tenant but restore, each with its tenant's
 // namespace and the stratum-<tenant> service account its StatefulSet runs as.
 // No shared /system delegate: stratum only runs as a tenant's
 // (spiffe://<td>/tenants/<tid>/services/stratum).
@@ -381,9 +381,8 @@ func TestEnsureServiceDelegatesGivesEachTenantItsStratum(t *testing.T) {
 		}
 	}
 	want := map[string][2]string{
-		"/tenants/acme":   {"tac-prod-a1b2c3d4", "stratum-acme"},
-		"/tenants/beta":   {"tac-prod-b1c2d3e4", "stratum-beta"},
-		"/tenants/people": {"tac-prod-00000001", "stratum-people"},
+		"/tenants/acme": {"tac-prod-a1b2c3d4", "stratum-acme"},
+		"/tenants/beta": {"tac-prod-b1c2d3e4", "stratum-beta"},
 	}
 	if len(stratum) != len(want) {
 		t.Fatalf("stratum delegates = %v, want one each for %v", stratum, want)
@@ -413,8 +412,8 @@ func TestBootstrapRequiresPinnedTenants(t *testing.T) {
 	if seed.GetTid() != "acme0001" {
 		t.Error("existing blank seed did not take the configured tenant ID")
 	}
-	if len(k.Tenants) != 2 || k.Tenants[1].GetName() != "people" || k.Tenants[1].GetTid() != "" {
-		t.Error("people should keep its fixed ID")
+	if len(k.Tenants) != 1 {
+		t.Errorf("bootstrap tenants = %v, want acme alone", k.Tenants)
 	}
 	if err := addBootstrapTenants(&protoKernel.Config{Tenants: []*protoKernel.BootstrapTenant{seed, seed}}, cfg); err == nil {
 		t.Error("accepted duplicate seed")
@@ -445,11 +444,11 @@ func TestBootstrapDelegateDoesNotFollowAReplacementSeed(t *testing.T) {
 
 func TestBootstrapDelegateApiTenantNeedsNoSeed(t *testing.T) {
 	d := &protoKernel.Delegate{Name: "stratum", TenantNamespace: "/tenants/acme", Tid: "acme0001"}
-	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d, {Name: "gateway"}, {Name: "stratum", TenantNamespace: "/tenants/people"}}}
+	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d, {Name: "gateway"}}}
 	if err := addBootstrapTenants(k, &protoOperator.Config{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(k.Tenants) != 1 || k.Tenants[0].Name != "people" {
+	if len(k.Tenants) != 0 {
 		t.Fatal("delegate created a seed")
 	}
 }

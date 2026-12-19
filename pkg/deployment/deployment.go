@@ -28,17 +28,17 @@ const NamespacePrefix = "tac-"
 // used before deployments.
 const LegacyNamespace = "schematic"
 
-// The reserved tenants every deployment has, and their fixed tids. All-digit
-// tids are the platform's; a minted tid starts with a letter (kernel#3).
+// The reserved tenant every deployment has, and its fixed tid. All-digit
+// tids are the platform's; a minted tid starts with a letter (kernel#3). A
+// personal identity tenant is not reserved: the fleet declares it, as any
+// tenant (kernel#142).
 const (
-	PeopleTenant  = "people"
-	PeopleTid     = "00000001"
 	RestoreTenant = "restore"
 	RestoreTid    = "00000002"
 )
 
 // reservedTids are the reserved tenants' tids, by tenant name.
-var reservedTids = map[string]string{PeopleTenant: PeopleTid, RestoreTenant: RestoreTid}
+var reservedTids = map[string]string{RestoreTenant: RestoreTid}
 
 // DeploymentLabel is the label the top pipeline sets on tac-<deployment>;
 // deploymentproxy reads the deployment from it, never from the name.
@@ -156,9 +156,8 @@ func PigeonsNamespaces(cfg *protoOperator.Config, tenant string) map[string]stri
 }
 
 // TenantTids returns, by tenant name, the tid of every tenant that gets a
-// tenant namespace: each of cfg's tenants and the reserved people and
-// restore. Empty when cfg names no deployment: there are no tenant namespaces
-// then.
+// tenant namespace: each of cfg's tenants and the reserved restore. Empty
+// when cfg names no deployment: there are no tenant namespaces then.
 func TenantTids(cfg *protoOperator.Config) map[string]string {
 	if cfg.GetDeployment() == "" {
 		return map[string]string{}
@@ -180,8 +179,8 @@ func TenantTids(cfg *protoOperator.Config) map[string]string {
 //   - deployment, when set, is a valid name, and namespace is unset, its
 //     default, or tac-<deployment>;
 //   - every tid is a valid one, not all digits, and no two tenants share one;
-//   - a tid names a listed tenant; a reserved tenant (people, restore) may be
-//     listed, and its tid, if given, is its reserved one;
+//   - a tid names a listed tenant; the reserved restore may be listed, and its
+//     tid, if given, is its reserved one;
 //   - with a deployment, every other tenant has a tid, and every namespace it
 //     makes is a valid namespace name.
 func Validate(cfg *protoOperator.Config) error {

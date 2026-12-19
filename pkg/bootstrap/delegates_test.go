@@ -55,6 +55,8 @@ func TestEnsureServiceDelegatesCreatesPerService(t *testing.T) {
 	kernelPath := setupKernelYAML(t, dir, nil)
 
 	cfg := &protoOperator.Config{
+		Tenants:   []string{"acme"},
+		TenantIds: map[string]string{"acme": "a1b2c3d4"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:   1,
 			EventbusNodes: 1,
@@ -234,6 +236,8 @@ func TestEnsureServiceDelegatesPreservesUserDelegates(t *testing.T) {
 	setupKernelYAML(t, dir, []SourceDelegate{userDelegate})
 
 	cfg := &protoOperator.Config{
+		Tenants:   []string{"acme"},
+		TenantIds: map[string]string{"acme": "a1b2c3d4"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:   1,
 			EventbusNodes: 1,
@@ -335,16 +339,19 @@ func TestEnsureServiceDelegatesOptionalServices(t *testing.T) {
 // graph names it.
 func TestEnsureServiceDelegatesExistingDelegateGetsAuthorizedService(t *testing.T) {
 	dir := t.TempDir()
-	// Pre-existing stratum delegate, the people tenant's (it always has a
-	// Stratum), authorizing oauth but not itself.
+	// Pre-existing stratum delegate, acme's (every tenant has a Stratum),
+	// authorizing oauth but not itself.
 	existing := SourceDelegate{
 		Name:               "stratum",
-		TenantNamespace:    "/tenants/people",
+		TenantNamespace:    "/tenants/acme",
+		Tid:                "a1b2c3d4",
 		AuthorizedServices: []string{"oauth"},
 	}
 	setupKernelYAML(t, dir, []SourceDelegate{existing})
 
 	cfg := &protoOperator.Config{
+		Tenants:   []string{"acme"},
+		TenantIds: map[string]string{"acme": "a1b2c3d4"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:   1,
 			EventbusNodes: 1,
@@ -361,7 +368,7 @@ func TestEnsureServiceDelegatesExistingDelegateGetsAuthorizedService(t *testing.
 	kernelPath := filepath.Join(dir, "services", "kernel.yaml")
 	delegates := loadDelegates(t, kernelPath)
 	for _, d := range delegates {
-		if d.Name == "stratum" && d.TenantNamespace == "/tenants/people" {
+		if d.Name == "stratum" && d.TenantNamespace == "/tenants/acme" {
 			// Must have stratum (auto-added) and not oauth (pre-existing).
 			has := map[string]bool{}
 			for _, s := range d.AuthorizedServices {

@@ -29,10 +29,6 @@ import (
 // nothing; only approve-tenant does.
 const TenantRequestsDir = "tenant-requests"
 
-// peopleTenant is kernel's reserved tenant for personal principals. It is not
-// created from operator config and cannot be requested.
-const peopleTenant = "people"
-
 // TenantRequestPath returns the path of the request for tenant within a config dir.
 func TenantRequestPath(cfgDir, tenant string) string {
 	return filepath.Join(cfgDir, TenantRequestsDir, tenant+".yaml")
@@ -270,8 +266,7 @@ func ApproveTenantRecords(cfgDir string, state *protoKernel.ConfigState) ([]stri
 }
 
 // recordTenants returns, sorted, the tenants kernel's ConfigState records as
-// ACTIVE that cfg does not list, other than kernel's reserved people tenant,
-// and their tids by name. These are the tenants Accounts.PromoteAccount makes
+// ACTIVE that cfg does not list, and their tids by name. These are the tenants Accounts.PromoteAccount makes
 // at runtime; the operator deploys them as it deploys operator.yaml's own,
 // without writing anything for them to the config dir. Sorted because the
 // chart renders tenants in list order and state's order is kernel's map order:
@@ -289,7 +284,7 @@ func recordTenants(cfg *protoOperator.Config, state *protoKernel.ConfigState) ([
 	var errs []error
 	for _, t := range state.GetTenants() {
 		tenant := t.GetName()
-		if t.GetStatus() != protoKernel.TenantStatus_TENANT_STATUS_ACTIVE || tenant == peopleTenant || listed[tenant] {
+		if t.GetStatus() != protoKernel.TenantStatus_TENANT_STATUS_ACTIVE || listed[tenant] {
 			continue
 		}
 		if err := validateNewTenant(cfg, tenant); err != nil {
@@ -426,9 +421,6 @@ func appendTenantToSettings(cfgDir, tenant, issuedTid string) error {
 func validateNewTenant(cfg *protoOperator.Config, tenant string) error {
 	if errs := validation.IsDNS1123Label(tenant); len(errs) > 0 {
 		return fmt.Errorf("tenant name %q: %s", tenant, strings.Join(errs, "; "))
-	}
-	if tenant == peopleTenant {
-		return fmt.Errorf("tenant name %q is reserved by kernel", tenant)
 	}
 	for _, t := range cfg.GetTenants() {
 		if t == tenant {

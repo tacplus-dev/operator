@@ -22,7 +22,7 @@ func TestEachTenantsStratumJournalsToItsMembersOwnClaims(t *testing.T) {
 	cfg := deploymentConfig("prod")
 	objs := renderedObjects(t, generateDeployment(t, cfg))
 
-	for tenant, ns := range map[string]string{"acme": "tac-prod-a1b2c3d4", "people": "tac-prod-00000001"} {
+	for tenant, ns := range map[string]string{"acme": "tac-prod-a1b2c3d4", "beta": "tac-prod-b1c2d3e4"} {
 		name := "stratum-" + tenant
 		ss := decodeStatefulSet(t, findObject(t, objs, "StatefulSet", ns, name))
 
@@ -109,7 +109,7 @@ func TestEachTenantsStratumJournalsToItsMembersOwnClaims(t *testing.T) {
 func TestStratumIsReadyOnlyInAFinishedReign(t *testing.T) {
 	objs := renderedObjects(t, generateDeployment(t, deploymentConfig("prod")))
 
-	for tenant, ns := range map[string]string{"acme": "tac-prod-a1b2c3d4", "people": "tac-prod-00000001"} {
+	for tenant, ns := range map[string]string{"acme": "tac-prod-a1b2c3d4", "beta": "tac-prod-b1c2d3e4"} {
 		name := "stratum-" + tenant
 		ss := decodeStatefulSet(t, findObject(t, objs, "StatefulSet", ns, name))
 		c := ss.Spec.Template.Spec.Containers[0]
