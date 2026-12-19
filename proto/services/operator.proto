@@ -124,13 +124,15 @@ message Topology {
   // stratum_members is how many members each tenant's Stratum has: one
   // StatefulSet per tenant (every tenant in Config.tenants but the reserved
   // restore, plus the reserved people), in the tenant's namespace, its members
-  // spread across zones. Default and minimum 1; below 1 is refused.
+  // spread across zones, each journalling every write to its own claim and a
+  // write acked once two hold it (stratum#87). Default and minimum 3, at most
+  // 64; anything else is refused.
   //
   // Deployment-wide: it names no tenant, because a tenant's own configuration
   // is not the deployment's (Jody, 2026-11-03, on #2). A count per tenant
   // belongs to the tenant's own config once that exists; until then every
   // tenant's Stratum has this many members.
-  int32 stratum_members = 24 [(spec.default_int) = 1];
+  int32 stratum_members = 24 [(spec.default_int) = 3];
 
   // 13 held saml_nodes. SAML went to the boneyard 2026-10-02 (D29 amendment 2)
   // — removed from the product, proto deleted — so the topology cannot ask for
