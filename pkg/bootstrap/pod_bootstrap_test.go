@@ -22,7 +22,7 @@ import (
 
 // podBootstrapFixtureConfig is deployment prod with two tenants and every
 // workload kind the chart renders: kernel, the platform Deployments (gateway
-// and eventbus with two replicas), each tenant's two-member Stratum, redo,
+// and eventbus with two replicas), each tenant's three-member Stratum, redo,
 // the optional services, a shared app service and a
 // tenant-owned one (tenantecho, see withTenantOwnedRegistry).
 func podBootstrapFixtureConfig() *protoOperator.Config {
@@ -31,7 +31,7 @@ func podBootstrapFixtureConfig() *protoOperator.Config {
 	cfg.TenantIds = map[string]string{"acme": "a1b2c3d4", "beta": "b1c2d3e4"}
 	cfg.Topology.GatewayNodes = 2
 	cfg.Topology.EventbusNodes = 2
-	cfg.Topology.StratumMembers = 2
+	cfg.Topology.StratumMembers = 3
 	cfg.Topology.EchoNodes = 1
 	cfg.Topology.MessagingNodes = 1
 	cfg.Topology.MailboxNodes = 1
@@ -338,7 +338,7 @@ func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
 		}
 	}
 	for _, pod := range []string{"kernel-0", "gateway0", "gateway1", "eventbus0", "eventbus1", "opa0", "oauth0", "echo0", "messaging0", "mailbox0",
-		"redo-0", "stratum-acme-0", "stratum-acme-1", "stratum-beta-1", "stratum-people-1",
+		"redo-0", "stratum-acme-0", "stratum-acme-1", "stratum-acme-2", "stratum-beta-2", "stratum-people-2",
 		"widgeter0", "tenantecho-acme0", "tenantecho-beta0"} {
 		if !seen[pod] {
 			t.Errorf("guard: no pod %s rendered; have %v", pod, seen)

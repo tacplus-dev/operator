@@ -21,9 +21,23 @@ import (
 	protoGateway "github.com/tacplus-dev/operator/tacplus/types/services/gateway"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
+	protoStratum "github.com/tacplus-dev/operator/tacplus/types/services/stratum"
 	protoHost "github.com/tacplus-dev/operator/tacplus/types/sys/host"
 	protoX509 "github.com/tacplus-dev/operator/tacplus/types/sys/x509"
 )
+
+// stratumMaxLineBytes is Stratum's local_journal.max_line_bytes: the largest
+// journal line, one write's operation in JSON. A write whose line would be
+// larger is refused (INVALID_ARGUMENT) before it is sequenced, never
+// truncated. 16 MiB is four times a default gRPC message: room for its JSON
+// form (base64 bytes, escaped strings) in all but pathological writes.
+const stratumMaxLineBytes = 16 << 20
+
+// stratumMaxCheckpointBytes is Stratum's local_journal.max_checkpoint_bytes,
+// which Stratum validates (at least 1) and does not use yet: a baseline has
+// no cap but the 2 GiB a strict snapshot read allows (stratum#87,
+// docs/DURABILITY.md). 1 GiB, half of that.
+const stratumMaxCheckpointBytes = 1 << 30
 
 // DeployConfigs holds all generated per-service configurations.
 type DeployConfigs struct {
@@ -133,6 +147,20 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// redo's data_dir is where the chart mounts its volume.
 	if rc := kernelConfig.Configs.RedoConfig; rc != nil {
 		rc.DataDir = helm.RedoDataDir
+	}
+	// stratum's local_journal is where the chart mounts each member's own claim
+	// (stratum#87): a Stratum without it refuses to start, and every tenant
+	// has one (people always), so its holder entry must be there. The operator
+	// owns all of it: the claim's mount and the quorum are the chart's.
+	sc := kernelConfig.Configs.StratumConfig
+	if sc == nil {
+		return nil, fmt.Errorf("kernel's services holder has no stratum entry to carry local_journal")
+	}
+	sc.LocalJournal = &protoStratum.LocalJournal{
+		DiskDir:            helm.StratumJournalDir,
+		MaxLineBytes:       stratumMaxLineBytes,
+		MaxCheckpointBytes: stratumMaxCheckpointBytes,
+		MinDurableCopies:   helm.StratumMinDurableCopies,
 	}
 	spiffeTrustDomain := kernelConfig.GetSpiffeTrustDomain()
 	// operator.Config.spiffe_prefix must equal kernel's trust domain; the

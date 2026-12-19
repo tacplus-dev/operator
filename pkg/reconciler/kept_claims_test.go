@@ -41,11 +41,12 @@ func keptClaimsTestChart(t *testing.T, cfg *protoOperator.Config) *helmchart.Cha
 }
 
 // TestTheSharedStratumsClaimsAreKept is #54 on #2's upgrade: Stratum is per
-// tenant and in memory now, so the chart no longer renders the shared stratum
-// StatefulSet whose writers had volumes, and their PersistentVolumeClaims stay,
-// on purpose. The operator deletes none of them and says so: one warning
-// naming the kept claims and the command that removes them. What the chart
-// still runs with a volume (kernel, redo) is not named.
+// tenant now, so the chart no longer renders the shared stratum StatefulSet
+// whose writers had volumes, and their PersistentVolumeClaims stay, on
+// purpose. The operator deletes none of them and says so: one warning naming
+// the kept claims and the command that removes them. What the chart still
+// runs with a volume (kernel, redo, each tenant's Stratum members) is not
+// named.
 func TestTheSharedStratumsClaimsAreKept(t *testing.T) {
 	ctx := context.Background()
 	cfg := &protoOperator.Config{
@@ -81,8 +82,8 @@ func TestTheSharedStratumsClaimsAreKept(t *testing.T) {
 			}
 		}
 	}
-	if len(claims) != 1+1 {
-		t.Fatalf("expected kernel's and redo's claims, got %d", len(claims))
+	if len(claims) != 1+1+3+3 {
+		t.Fatalf("expected kernel's, redo's and stratum-acme's and stratum-people's 3 members' claims, got %d", len(claims))
 	}
 	for i := range 3 {
 		claims = append(claims, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{

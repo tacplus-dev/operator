@@ -349,7 +349,7 @@ func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 			KernelNodes:    1,
 			GatewayNodes:   2,
 			OpaNodes:       2,
-			StratumMembers: 2,
+			StratumMembers: 3,
 		},
 	})
 	values := chartFile(t, charts, "values.yaml")
@@ -380,7 +380,7 @@ func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 		}
 	}
 	ss := chartFile(t, charts, "templates/stratum-people/statefulset.yaml")
-	for i := range 2 {
+	for i := range 3 {
 		cm := chartFile(t, charts, fmt.Sprintf("templates/stratum-people/configmap-%d.yaml", i))
 		if !strings.Contains(cm, fmt.Sprintf(`index .Values "stratum-people%d" "config"`, i)) {
 			t.Errorf("stratum-people configmap-%d must reference the stratum-people%d config value\n--- configmap ---\n%s", i, i, cm)
@@ -407,7 +407,7 @@ func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 // pod name as instance_id), in the namespace it runs in.
 func TestBootstrapPodsAreTheChartsPods(t *testing.T) {
 	cfg := deploymentConfig("prod")
-	cfg.Topology.StratumMembers = 2
+	cfg.Topology.StratumMembers = 3
 	g := New("test", "1.2", nil, map[string]bool{"docmanager": true}, nil)
 	got := map[string]BootstrapPod{}
 	for _, p := range g.BootstrapPods(cfg) {
@@ -524,9 +524,11 @@ func stratumDeploymentConfig() *protoOperator.Config {
 // Stratum is per tenant (#2): one StatefulSet, stratum-<tenant>, for every
 // listed tenant but restore and for people, in the tenant's own namespace,
 // running as its own service account there. Nothing of the shared cluster is
-// left: no stratum in the platform namespace, no search members, no volume, no
-// env seeds or roles, no working-set port. A member's seeds are state kernel
-// delivers (StratumSeedMembers), and its member port is 5001 only.
+// left: no stratum in the platform namespace, no search members, no env seeds
+// or roles, no working-set port. Its 3 members each journal to their own claim
+// (stratum#87, TestEachTenantsStratumJournalsToItsMembersOwnClaims). A
+// member's seeds are state kernel delivers (StratumSeedMembers), and its member
+// port is 5001 only.
 func TestEachTenantGetsItsOwnStratum(t *testing.T) {
 	charts := generateTestChart(t, stratumDeploymentConfig())
 
@@ -540,7 +542,7 @@ func TestEachTenantGetsItsOwnStratum(t *testing.T) {
 		for _, want := range []string{
 			"kind: StatefulSet\nmetadata:\n  name: " + name + "\n  namespace: " + ns + "\n",
 			"serviceName: " + name + "\n",
-			"replicas: 1\n",
+			"replicas: 3\n",
 			"serviceAccountName: " + name + "\n",
 			"containerPort: 5001",
 			`image: {{ index .Values "` + name + `" "image" }}`,
@@ -550,7 +552,7 @@ func TestEachTenantGetsItsOwnStratum(t *testing.T) {
 				t.Errorf("%s statefulset missing %q\n--- statefulset ---\n%s", name, want, ss)
 			}
 		}
-		for _, unwanted := range []string{"volumeClaimTemplates", "name: data", "STRATUM_", "5701", "hazelcast-ws"} {
+		for _, unwanted := range []string{"STRATUM_", "5701", "hazelcast-ws"} {
 			if strings.Contains(ss, unwanted) {
 				t.Errorf("%s statefulset carries %q\n--- statefulset ---\n%s", name, unwanted, ss)
 			}
@@ -616,8 +618,7 @@ func TestStratumMembersSetsEveryTenantsMemberCount(t *testing.T) {
 // topology.kubernetes.io/zone, ScheduleAnyway so a one-zone cluster still
 // schedules them. Nothing tells a pod its zone: STRATUM_ZONE is not rendered
 // (env comes from the uni-config, and a pod's zone is not in it; Jody,
-// 2026-11-03), so backups are not zone-aware yet. One member has nothing to
-// spread.
+// 2026-11-03), so backups are not zone-aware yet.
 func TestStratumSpreadsAcrossZones(t *testing.T) {
 	cfg := stratumDeploymentConfig()
 	cfg.Topology.StratumMembers = 3
@@ -636,11 +637,6 @@ func TestStratumSpreadsAcrossZones(t *testing.T) {
 	if strings.Contains(ss, "STRATUM_ZONE") {
 		t.Errorf("stratum-acme is told its zone by env\n--- statefulset ---\n%s", ss)
 	}
-
-	one := chartFile(t, generateTestChart(t, stratumDeploymentConfig()), "templates/stratum-acme/statefulset.yaml")
-	if strings.Contains(one, "topologySpreadConstraints") {
-		t.Errorf("a one-member stratum renders a zone spread\n--- statefulset ---\n%s", one)
-	}
 }
 
 // Each tenant's seed list names every member of its own Stratum, in full and
@@ -648,15 +644,19 @@ func TestStratumSpreadsAcrossZones(t *testing.T) {
 // deployment, in the one namespace otherwise.
 func TestStratumSeedMembers(t *testing.T) {
 	cfg := stratumDeploymentConfig()
-	cfg.Topology.StratumMembers = 2
+	cfg.Topology.StratumMembers = 4
 	for tenant, want := range map[string][]string{
 		"acme": {
 			"stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
 			"stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
+			"stratum-acme-2.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
+			"stratum-acme-3.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
 		},
 		"people": {
 			"stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
 			"stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
+			"stratum-people-2.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
+			"stratum-people-3.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
 		},
 	} {
 		if got := StratumSeedMembers(cfg, tenant); !reflect.DeepEqual(got, want) {
@@ -664,7 +664,11 @@ func TestStratumSeedMembers(t *testing.T) {
 		}
 	}
 	one := &protoOperator.Config{Namespace: "workloads", Tenants: []string{"acme"}}
-	if got, want := StratumSeedMembers(one, "acme"), []string{"stratum-acme-0.stratum-acme.workloads.svc.cluster.local:5001"}; !reflect.DeepEqual(got, want) {
+	if got, want := StratumSeedMembers(one, "acme"), []string{
+		"stratum-acme-0.stratum-acme.workloads.svc.cluster.local:5001",
+		"stratum-acme-1.stratum-acme.workloads.svc.cluster.local:5001",
+		"stratum-acme-2.stratum-acme.workloads.svc.cluster.local:5001",
+	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("one namespace: StratumSeedMembers(acme) = %v, want %v", got, want)
 	}
 	if got, want := StratumTenants(cfg), []string{"acme", "beta", "people"}; !reflect.DeepEqual(got, want) {
@@ -672,11 +676,12 @@ func TestStratumSeedMembers(t *testing.T) {
 	}
 }
 
-// stratum_members is 1 to 64 (kernel carries at most 64 seed members a
-// tenant); generation refuses anything else rather than render a Stratum
-// kernel cannot seed.
+// stratum_members is 3 to 64: Stratum refuses fewer than 3 members with
+// W = 2 (2(N - W + 1) > N, stratum#87), and kernel carries at most 64 seed
+// members a tenant. Generation refuses anything else rather than render a
+// Stratum that would not start or kernel cannot seed.
 func TestStratumMembersOutOfRangeFailsGeneration(t *testing.T) {
-	for _, n := range []int32{-1, 65} {
+	for _, n := range []int32{-1, 1, 2, 65} {
 		cfg := stratumDeploymentConfig()
 		cfg.Topology.StratumMembers = n
 		if _, err := New("test", "1.2", nil, nil, nil).Generate(cfg, 1, false); err == nil || !strings.Contains(err.Error(), "stratum_members") {

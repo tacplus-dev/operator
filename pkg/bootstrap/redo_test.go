@@ -46,10 +46,11 @@ func TestEnsureServiceDelegatesGivesRedoTheSystemDelegate(t *testing.T) {
 	}
 }
 
-// Every tenant's Stratum, people's too, is admitted to call redo: tenant ->
-// /system, the edge stratum's S2S client dependency on redolog.Redo gives its
-// delegate in the embedded registry.
-func TestEveryStratumDelegateIsAuthorizedForRedo(t *testing.T) {
+// No tenant's Stratum, people's included, is admitted to call redo any more:
+// Stratum journals to its members' own claims and declares no S2S client of
+// redolog.Redo (stratum#87), so the embedded registry gives its delegate no
+// redo. Nothing renders redo for Stratum.
+func TestNoStratumDelegateIsAuthorizedForRedo(t *testing.T) {
 	dir := t.TempDir()
 	kernelPath := setupKernelYAML(t, dir, nil)
 	cfg := tenantTestConfig()
@@ -71,8 +72,8 @@ func TestEveryStratumDelegateIsAuthorizedForRedo(t *testing.T) {
 		for _, as := range d.AuthorizedServices {
 			redo = redo || as == redoServiceName
 		}
-		if !redo {
-			t.Errorf("stratum delegate %s authorized_services %v: no redo", d.TenantNamespace, d.AuthorizedServices)
+		if redo {
+			t.Errorf("stratum delegate %s authorized_services %v: redo, which Stratum no longer calls", d.TenantNamespace, d.AuthorizedServices)
 		}
 	}
 	for _, ns := range []string{"/tenants/acme", "/tenants/beta", "/tenants/people"} {

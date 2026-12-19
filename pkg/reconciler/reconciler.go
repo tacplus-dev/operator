@@ -943,6 +943,13 @@ func (r *Reconciler) removeKernelHotfixDrift(ctx context.Context, ns string) err
 //   - Anything else: the StatefulSet is deleted with an orphan propagation
 //     policy so its pods keep running, and the Helm upgrade recreates it and
 //     re-adopts them.
+//
+// Except a claim template the live StatefulSet lacks: a running pod cannot
+// gain a volume, so the recreated set could neither update nor replace the pods
+// it re-adopts, and nothing moves their data onto the new claims. A tenant's
+// in-memory Stratum gaining its members' journals (stratum#87) is that change.
+// Then nothing is deleted and the upgrade is refused, naming the StatefulSet
+// to delete with its pods by hand.
 func (r *Reconciler) reconcileImmutableStatefulSetFields(ctx context.Context, ns string, ch *helmchart.Chart, vals map[string]interface{}) error {
 	desired, err := renderStatefulSetsByNamespace(ch, ns, vals)
 	if err != nil {
@@ -980,15 +987,33 @@ func (r *Reconciler) reconcileImmutableStatefulSetFields(ctx context.Context, ns
 		}
 	}
 
+	// Helm annotates every object of the release with the release's
+	// namespace, the platform's, wherever the object runs.
+	ours := func(live *appsv1.StatefulSet) *appsv1.StatefulSet {
+		want := desired[live.Namespace][live.Name]
+		if want == nil || live.Annotations[helmReleaseNameAnnotation] != releaseName || live.Annotations[helmReleaseNamespaceAnnotation] != ns {
+			return nil
+		}
+		return want
+	}
+	var refused []string
+	for _, l := range lives {
+		if want := ours(l.st); want != nil {
+			if gained := gainedClaimTemplates(l.st, want); len(gained) > 0 {
+				refused = append(refused, fmt.Sprintf("%s/%s gains claim templates %v (kubectl delete statefulset -n %s %s)",
+					l.st.Namespace, l.st.Name, gained, l.st.Namespace, l.st.Name))
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return fmt.Errorf("not recreating StatefulSets whose running pods cannot gain the claims the chart adds, and whose data nothing moves onto them: %s; deleting each with its pods discards what it holds, then reconcile again",
+			strings.Join(refused, "; "))
+	}
+
 	for _, l := range lives {
 		live := l.st
-		want := desired[live.Namespace][live.Name]
+		want := ours(live)
 		if want == nil {
-			continue
-		}
-		// Helm annotates every object of the release with the release's
-		// namespace, the platform's, wherever the object runs.
-		if live.Annotations[helmReleaseNameAnnotation] != releaseName || live.Annotations[helmReleaseNamespaceAnnotation] != ns {
 			continue
 		}
 
@@ -1147,6 +1172,21 @@ func immutableStatefulSetDiff(live, desired *appsv1.StatefulSet) ([]string, map[
 		return forbidden, nil
 	}
 	return nil, grown
+}
+
+// gainedClaimTemplates names desired's volumeClaimTemplates that live lacks.
+func gainedClaimTemplates(live, desired *appsv1.StatefulSet) []string {
+	have := map[string]bool{}
+	for _, t := range live.Spec.VolumeClaimTemplates {
+		have[t.Name] = true
+	}
+	var gained []string
+	for _, t := range desired.Spec.VolumeClaimTemplates {
+		if !have[t.Name] {
+			gained = append(gained, t.Name)
+		}
+	}
+	return gained
 }
 
 // expandStatefulSetPVCs grows the live PVCs of a StatefulSet whose chart
