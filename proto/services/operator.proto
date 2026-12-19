@@ -30,6 +30,7 @@ option (spec.service) = {name: "operator"};
 import "sys/spec.proto";
 import "sys/x509.proto";
 import "common/credentials.proto";
+import "common/tenanttypes.proto";
 import "services/oauth.proto";
 
 option (spec.grpc_s2s_client) = {service: "kernel.Mint"};
@@ -502,6 +503,29 @@ message Config {
 
   // The only source of JVM heap and Go soft memory limits in workload pods.
   RuntimeMemory runtime_memory = 31;
+
+  // tenant_types are the tenant types this fleet declares
+  // (tacplus-dev/tacplus#1273): which tenants may exist is the fleet's
+  // decision, not kernel's (kernel#142). The operator renders them into
+  // kernel's Config.tenant_types; with none declared, kernel creates no
+  // tenant (the reserved people tenant aside). Assembly refuses a malformed
+  // declaration, or a type offering a service that is not one of the
+  // fleet's tenant-owned services.
+  repeated tenanttypes.TenantType tenant_types = 32 [(spec.assert_max_size) = 64];
+
+  // tenant_typing gives a tenant in tenants its type and service selection,
+  // keyed by tenant name, rendered into its kernel Config.tenants entry.
+  // Required for a tenant kernel does not hold yet: kernel does not start with
+  // an untyped tenant. A tenant kernel already holds (one it created, or an
+  // earlier start seeded) keeps the type its record holds.
+  map<string, TenantTyping> tenant_typing = 33 [(spec.assert_max_size) = 64];
+}
+
+// TenantTyping is one tenant's declared type (Config.tenant_types) and, for a
+// type that selects by subset, the services it selects.
+message TenantTyping {
+  string tenant_type = 1 [(spec.assert_required) = true, (spec.assert_min_size) = 1, (spec.assert_max_size) = 63];
+  repeated string services = 2 [(spec.assert_max_size) = 64];
 }
 
 // All sizes are in MiB. Zero leaves that runtime limit unset. The initial

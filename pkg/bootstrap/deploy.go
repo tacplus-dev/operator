@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -84,6 +85,9 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
 	if err := deployment.Validate(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateTenantTypes(cfg); err != nil {
 		return nil, err
 	}
 	if err := helm.ValidateStratumMembers(cfg); err != nil {
@@ -227,6 +231,8 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	if err := addBootstrapTenants(kernelConfig, chartCfg); err != nil {
 		return nil, err
 	}
+	// The tenant types the fleet declares (tacplus#1273), as kernel enforces them.
+	kernelConfig.TenantTypes = cfg.GetTenantTypes()
 
 	// Assemble kernel trusted CAs: root + cluster + signing CAs.
 	// Kernel needs these for S2S TLS verification (e.g. kernel → OPA).
@@ -590,6 +596,8 @@ func withRecordTenants(cfg *protoOperator.Config, recordTenants []string, record
 // (kernel#34): kernel writes them into the tenant's TenantConfig.stratum at
 // every boot. An existing seed can acquire its first pin from tenant_ids,
 // but an existing workload trust must already identify its own tenant.
+// A tenant's entry carries its tenant_typing (tacplus#1273): one without is
+// a tenant kernel already holds, which keeps the type its record holds.
 func addBootstrapTenants(kernelConfig *protoKernel.Config, cfg *protoOperator.Config) error {
 	listed := make(map[string]*protoKernel.BootstrapTenant, len(kernelConfig.GetTenants()))
 	for _, t := range kernelConfig.GetTenants() {
@@ -611,6 +619,13 @@ func addBootstrapTenants(kernelConfig *protoKernel.Config, cfg *protoOperator.Co
 			t = &protoKernel.BootstrapTenant{Name: name, Tid: cfg.GetTenantIds()[name]}
 			listed[name] = t
 			kernelConfig.Tenants = append(kernelConfig.Tenants, t)
+		}
+		if typing, ok := cfg.GetTenantTyping()[name]; ok {
+			if t.GetTenantType() != "" && (t.GetTenantType() != typing.GetTenantType() || !slices.Equal(t.GetServices(), typing.GetServices())) {
+				return fmt.Errorf("tenant %q: kernel.yaml types it %q selecting %v, operator.yaml tenant_typing %q selecting %v",
+					name, t.GetTenantType(), t.GetServices(), typing.GetTenantType(), typing.GetServices())
+			}
+			t.TenantType, t.Services = typing.GetTenantType(), typing.GetServices()
 		}
 		t.StratumSeedMembers = helm.StratumSeedMembers(cfg, name)
 	}
