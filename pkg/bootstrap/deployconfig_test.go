@@ -54,6 +54,7 @@ func TestBuildBackendFieldsEmitsCanonicalSpiffeConfig(t *testing.T) {
 
 	fields, err := BuildBackendFields(
 		certChain.Chain,
+		nil,
 		[]*protoHost.Host{{Host: "kernel-0.kernel", Port: 5000}},
 		"local.dev",
 		"aws/us-east-1/cluster-a",

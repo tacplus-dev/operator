@@ -30,6 +30,12 @@ Top-level `tenants`, `tenant_configs` and `tenant_secrets` are refused, as is a 
 
 The persistent `--uni-config FILE` flag expands the document before the command runs. The operator itself (no subcommand) starting in a pod first applies the full `validate` check; a subcommand, and the operator run outside a pod, only parse the document. An explicit `--dir` must be new, empty or a previous expansion. Each file is `0600` and each directory is `0700`. With no `--dir`, the operator creates a private temporary directory and removes it on command exit. In-cluster mode checks a file input every 30 seconds and stops its manager when the bytes change.
 
+## Public root CAs
+
+`public-roots.pem`, beside `operator.yaml`, is the fleet's curated set of public root CAs (tacplus-dev/tacplus#1300). Assembly copies it verbatim into `public_root_certs`, and expansion writes it back. The operator renders it into every service's bootstrap file as `grpcconfig.Config.public_root_certs`, one entry per certificate. A service's typed HTTP client trusts exactly that set when its config sets `pub_default_certs` (`load_pub_default_certs()`). Kernel's bootstrap is a `kernel.Config`, which has no such field: kernel names its external CAs in `root_certs`.
+
+The file may hold only `CERTIFICATE` blocks, blank lines and `#` comment lines (for a provenance header). It is limited to 16 certificates and 16,384 bytes: every pod's bootstrap file carries the set, in the Helm values and its ConfigMap, all in one release Secret. Any other block, stray text, PEM headers, or a block that is not one DER certificate fails assembly, validation and generation. An expired root fails nothing: `uni-config assemble` warns of it on stderr and carries the set as it is, and the chassis skips the root at boot with a warning. Refusing an expired root is the fleet's roots-file check, on the pull request that changes the file, so a root that expires never blocks an unrelated deploy. Without the file, every service gets an empty set.
+
 ## How the chart loads fleet configuration
 
 The pipeline assembles the complete fleet document and writes it to the `uni-config` key of the `uni-config` Secret in the operator namespace. Apply the Secret before starting the operator. Keep the document out of Helm values and release history.

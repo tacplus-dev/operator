@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -194,6 +195,16 @@ it. What a pipeline keeps is its record (uni-config record) and digest.`,
 		uc, err := AssembleUniConfig(resolveConfigDir())
 		if err != nil {
 			return err
+		}
+		// An expired public root never stops assembly, so an expiring root
+		// never blocks every deploy: services skip it at boot. Refusing one is
+		// the fleet's roots-file check, on the PR that changes the file.
+		_, expired, err := parsePublicRoots(uc.GetPublicRootCerts(), time.Now())
+		if err != nil {
+			return err
+		}
+		for _, e := range expired {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s; services skip it\n", e)
 		}
 		if err := assembleSecretsFromEnv(uc, assembleCryptoEnv, assembleSecretEnv, os.LookupEnv); err != nil {
 			return err

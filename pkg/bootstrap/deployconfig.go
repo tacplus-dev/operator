@@ -69,28 +69,23 @@ func normalizeBase64Field(m map[string]any) error {
 }
 
 // BuildBackendFields returns the backend connection YAML map fields
-// (endpoints, trusted_cas, spiffe_trust_domain, location_path, k8s_token_file)
-// for services connecting to kernel. Service bootstrap now uses projected
-// Kubernetes tokens, so no service cred_pair private key is emitted into
-// bootstrap config: k8s_token_file names the one the chart projects
-// (withKernelServiceAuth), which tacplus 2.8's chassis reads from here, no
-// longer from KERNEL_K8S_TOKEN_FILE (tacplus#262, #78). A 2.6 chassis ignores
-// the field.
-func BuildBackendFields(trustedCAs []*protoX509.X509Cert, endpoints []*protoHost.Host, spiffeTrustDomain, locationPath string) (map[string]any, error) {
-	var trustedCAsSlice []any
-	for _, ca := range trustedCAs {
-		caYAML, err := protoX509.X509CertToYAML(ca)
-		if err != nil {
-			return nil, fmt.Errorf("marshaling trusted CA: %w", err)
-		}
-		var caMap map[string]any
-		if err := yaml.Unmarshal(caYAML, &caMap); err != nil {
-			return nil, fmt.Errorf("unmarshaling trusted CA YAML: %w", err)
-		}
-		if err := normalizeBase64Field(caMap); err != nil {
-			return nil, fmt.Errorf("normalizing trusted CA base64: %w", err)
-		}
-		trustedCAsSlice = append(trustedCAsSlice, caMap)
+// (endpoints, trusted_cas, public_root_certs, spiffe_trust_domain,
+// location_path, k8s_token_file) for services connecting to kernel. Service
+// bootstrap now uses projected Kubernetes tokens, so no service cred_pair
+// private key is emitted into bootstrap config: k8s_token_file names the one
+// the chart projects (withKernelServiceAuth), which tacplus 2.8's chassis
+// reads from here, no longer from KERNEL_K8S_TOKEN_FILE (tacplus#262, #78). A
+// 2.6 chassis ignores the field.
+// publicRoots is the fleet's public_root_certs (PublicRootsFile), the same
+// in every service's file; empty emits none.
+func BuildBackendFields(trustedCAs, publicRoots []*protoX509.X509Cert, endpoints []*protoHost.Host, spiffeTrustDomain, locationPath string) (map[string]any, error) {
+	trustedCAsSlice, err := x509CertsYAML(trustedCAs, "trusted CA")
+	if err != nil {
+		return nil, err
+	}
+	publicRootsSlice, err := x509CertsYAML(publicRoots, "public root")
+	if err != nil {
+		return nil, err
 	}
 
 	var endpointsSlice []any
@@ -106,11 +101,35 @@ func BuildBackendFields(trustedCAs []*protoX509.X509Cert, endpoints []*protoHost
 		"trusted_cas":    trustedCAsSlice,
 		"k8s_token_file": helm.KernelServiceTokenFile,
 	}
+	if len(publicRootsSlice) > 0 {
+		out["public_root_certs"] = publicRootsSlice
+	}
 	if spiffeTrustDomain != "" {
 		out["spiffe_trust_domain"] = spiffeTrustDomain
 	}
 	if locationPath != "" {
 		out["location_path"] = locationPath
+	}
+	return out, nil
+}
+
+// x509CertsYAML renders certs as the YAML values of a repeated x509.X509Cert
+// field, through the generated marshaller.
+func x509CertsYAML(certs []*protoX509.X509Cert, what string) ([]any, error) {
+	var out []any
+	for _, c := range certs {
+		cYAML, err := protoX509.X509CertToYAML(c)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling %s: %w", what, err)
+		}
+		var cMap map[string]any
+		if err := yaml.Unmarshal(cYAML, &cMap); err != nil {
+			return nil, fmt.Errorf("unmarshaling %s YAML: %w", what, err)
+		}
+		if err := normalizeBase64Field(cMap); err != nil {
+			return nil, fmt.Errorf("normalizing %s base64: %w", what, err)
+		}
+		out = append(out, cMap)
 	}
 	return out, nil
 }
@@ -127,13 +146,13 @@ type GatewayOptions struct {
 
 // BuildGatewayServiceConfig generates the serviceconfig YAML for gateway.
 func BuildGatewayServiceConfig(
-	trustedCAs []*protoX509.X509Cert,
+	trustedCAs, publicRoots []*protoX509.X509Cert,
 	opts GatewayOptions,
 	spiffeTrustDomain string,
 	locationPath string,
 	endpoints ...*protoHost.Host,
 ) ([]byte, error) {
-	config, err := BuildBackendFields(trustedCAs, endpoints, spiffeTrustDomain, locationPath)
+	config, err := BuildBackendFields(trustedCAs, publicRoots, endpoints, spiffeTrustDomain, locationPath)
 	if err != nil {
 		return nil, err
 	}

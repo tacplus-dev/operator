@@ -58,6 +58,17 @@ message UniConfig {
   // what the record keeps, so a known-good document says which secret it ran
   // with without holding it.
   map<string, string> secret_versions = 6 [(spec.assert_max_size) = 16, (spec.not_sensitive) = true];
+
+  // public_root_certs is public-roots.pem, verbatim: the fleet's curated
+  // public root CAs (tacplus#1300), which every service's bootstrap file
+  // carries as grpcconfig.Config.public_root_certs, the set a service's typed
+  // HTTP client trusts on load_pub_default_certs(). Only CERTIFICATE blocks,
+  // blank lines and # comment lines; at most 16 certificates. An expired root
+  // is kept: assemble warns of it and services skip it. Empty is allowed: the
+  // fleet then trusts no public root. Text, as services and opa_policies are,
+  // so the Secret holds the PEM once and not base64 inside base64 (client-side
+  // apply's 262,144-byte annotation limit). Public material: no secret.
+  string public_root_certs = 7 [(spec.assert_max_size) = 16384, (spec.not_sensitive) = true];
 }
 
 // Secrets is the secret part of a uni-config: one field per secret.
