@@ -1213,6 +1213,63 @@ func TestReconcileTenantStatefulSetImmutableChange(t *testing.T) {
 	}
 }
 
+// A tenant's in-memory Stratum gaining its members' claims (stratum#87) is
+// not recreated: its running pods cannot gain the volume, so the recreated set
+// could not replace them, and nothing moves their rows onto the claims. The
+// upgrade is refused, naming every such set to delete with its pods in one
+// error, and nothing is deleted, the platform's sets included.
+func TestReconcileRefusesAStatefulSetGainingClaimTemplates(t *testing.T) {
+	const platformNs, tenantNs = "tac-prod", "tac-prod-a1b2c3d4"
+	ctx := context.Background()
+	ch := keptClaimsTestChart(t, &protoOperator.Config{
+		Deployment: "prod",
+		Tenants:    []string{"acme"},
+		TenantIds:  map[string]string{"acme": "a1b2c3d4"},
+		Topology:   &protoOperator.Topology{KernelNodes: 1},
+	})
+	rendered, err := renderStatefulSets(ch, platformNs, map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("rendering generated chart: %v", err)
+	}
+	var objs []client.Object
+	for _, want := range rendered {
+		live := want.DeepCopy()
+		live.Labels[helm.ManagedByLabel] = "Helm"
+		live.Annotations = map[string]string{
+			"meta.helm.sh/release-name":      "schematic",
+			"meta.helm.sh/release-namespace": platformNs,
+		}
+		switch live.Name {
+		case "stratum-acme", "stratum-people":
+			live.Spec.VolumeClaimTemplates = nil
+		case "kernel":
+			live.Spec.ServiceName = "kernel-old"
+		}
+		objs = append(objs, live)
+	}
+	var deleted []string
+	api := fake.NewClientBuilder().WithScheme(immutableTestScheme(t)).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			deleted = append(deleted, obj.GetNamespace()+"/"+obj.GetName())
+			return c.Delete(ctx, obj, opts...)
+		},
+	}).Build()
+
+	r := &Reconciler{client: api, apiReader: api, log: zap.NewNop()}
+	err = r.reconcileImmutableStatefulSetFields(ctx, platformNs, ch, map[string]interface{}{})
+	if err == nil {
+		t.Fatal("reconciling Stratum sets gaining claims: no error, want a refusal")
+	}
+	for _, want := range []string{"kubectl delete statefulset -n " + tenantNs + " stratum-acme)", "kubectl delete statefulset -n tac-prod-00000001 stratum-people)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %q", err, want)
+		}
+	}
+	if len(deleted) != 0 {
+		t.Fatalf("deleted %v, want nothing deleted when the upgrade is refused", deleted)
+	}
+}
+
 // generatedTestChart loads the chart the generator actually emits for a
 // one-kernel topology (and the people tenant's one-member stratum).
 func generatedTestChart(t *testing.T) *helmchart.Chart {

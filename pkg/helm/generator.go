@@ -405,6 +405,11 @@ const redoServiceName = "redo"
 // so the two cannot disagree. It is redo's own default.
 const RedoDataDir = "/var/lib/redo"
 
+// StratumJournalDir is where each Stratum member's own claim is mounted, and
+// so Stratum's Config.local_journal.disk_dir in kernel's services holder
+// (pkg/bootstrap): one constant, so the two cannot disagree (stratum#87).
+const StratumJournalDir = "/var/lib/stratum"
+
 // StratumTenants are the tenants that get a Stratum of their own, in order:
 // every tenant cfg lists, once, but the reserved restore tenant, and then the
 // reserved people tenant when cfg does not list it. restore has none: nothing
@@ -428,22 +433,36 @@ func StratumTenants(cfg *protoOperator.Config) []string {
 // BootstrapTenant.stratum_seed_members).
 const maxStratumMembers = 64
 
-// ValidateStratumMembers refuses a topology.stratum_members below 1 (0 is
-// unset, which is 1) or above maxStratumMembers.
+// minStratumMembers is the fewest members a tenant's Stratum may have, and
+// the count when topology.stratum_members is unset. Every member journals
+// every write to its own claim, and a write is acked once
+// StratumMinDurableCopies of them hold it; Stratum refuses to start unless
+// 2(N - W + 1) > N (stratum#87, docs/DURABILITY.md), which with W = 2 needs
+// N >= 3.
+const minStratumMembers = 3
+
+// StratumMinDurableCopies is W, Stratum's Config.local_journal.min_durable_copies
+// in kernel's services holder (pkg/bootstrap): how many members hold a write on
+// their claims before it is acked (stratum#87).
+const StratumMinDurableCopies = 2
+
+// ValidateStratumMembers refuses a topology.stratum_members below
+// minStratumMembers (0 is unset, which is minStratumMembers) or above
+// maxStratumMembers.
 func ValidateStratumMembers(cfg *protoOperator.Config) error {
-	if n := cfg.GetTopology().GetStratumMembers(); n < 0 || n > maxStratumMembers {
-		return fmt.Errorf("topology.stratum_members %d: each tenant's Stratum has 1 to %d members", n, maxStratumMembers)
+	if n := cfg.GetTopology().GetStratumMembers(); n != 0 && (n < minStratumMembers || n > maxStratumMembers) {
+		return fmt.Errorf("topology.stratum_members %d: each tenant's Stratum has %d to %d members", n, minStratumMembers, maxStratumMembers)
 	}
 	return nil
 }
 
 // StratumMembers is how many members each tenant's Stratum has:
-// topology.stratum_members, 1 when unset.
+// topology.stratum_members, minStratumMembers when unset.
 func StratumMembers(cfg *protoOperator.Config) int32 {
 	if n := cfg.GetTopology().GetStratumMembers(); n > 0 {
 		return n
 	}
-	return 1
+	return minStratumMembers
 }
 
 // StratumSeedMembers is tenant's Stratum seed list: every member's member
@@ -622,6 +641,12 @@ type serviceSpec struct {
 	StorageClass string
 	// DataMountPath is where the PVC is mounted. Empty: /app/data.
 	DataMountPath string
+	// MemberClaims makes a StatefulSet's claims each member's own for as long
+	// as the set exists: ReadWriteOncePod, so one pod at a time writes a claim,
+	// and a persistentVolumeClaimRetentionPolicy that keeps them on a
+	// scale-down and deletes them with the set. Set on each tenant's Stratum,
+	// whose members journal to their claims (stratum#87).
+	MemberClaims bool
 	// NodePool, if non-empty, is the pool (CorePool or TenantPool) the workload
 	// is placed on. Generate sets it, and only when the cluster has pools.
 	NodePool string
@@ -1268,10 +1293,28 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	}
 
 	// Stratum, once per tenant (StratumTenants): each tenant's own Hazelcast
-	// cluster, in memory, in the tenant's namespace, with the tenant's identity
-	// (spiffe://<td>/tenants/<tid>/services/stratum, its delegate /tenants/<t>).
-	// Durability is the redo service below, not a volume: no PVC, no writers or
-	// search members (tacplus-dev/roadmap decisions/stratum-per-tenant-2026-10-25.md).
+	// cluster, every row resident in memory, in the tenant's namespace, with the
+	// tenant's identity (spiffe://<td>/tenants/<tid>/services/stratum, its
+	// delegate /tenants/<t>). Durability is each member's own claim (stratum#87):
+	// every member journals every write there, at StratumJournalDir, its
+	// Config.local_journal.disk_dir, and a write is acked once
+	// StratumMinDurableCopies members hold it (MemberClaims: ReadWriteOncePod,
+	// kept on a scale-down, deleted with the set; the claims are in the tenant's
+	// namespace, so they also go when it does). fsGroup 65532 makes the claim
+	// Stratum's nonroot user's (pvcFsGroupLines). The zonal default class:
+	// the members, spread across zones, are the replicas.
+	//
+	// Parallel, not OrderedReady: the first reign needs every member present,
+	// and a restart's needs two of three journals, so ordered creation would
+	// hold the pods a reign waits for. A rolling update replaces one pod at a
+	// time, from the highest ordinal down, and waits for the pod it replaced to
+	// be Ready under either policy; a member is Ready only once it is in sync
+	// with a finished reign (schematic.readinessProbeStratum), so a rollout
+	// waits for each replaced member to rejoin one. Under Parallel it does not
+	// wait for the members below it (unless the cluster enables the
+	// MaxUnavailableStatefulSet feature, which counts every unready member):
+	// one already out of sync does not stop the next replacement. No member is Ready before the first reign, so the headless
+	// Service publishes not-ready addresses for the seeds.
 	//
 	// A StatefulSet with a headless Service, like kernel, because the members
 	// find each other at stable per-pod DNS (StratumSeedMembers). As a
@@ -1290,11 +1333,19 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			TenantInstance: true, Tenant: tenant, Namespace: tenantNamespace(tenant),
 			HasGRPC: true, HasHazelcast: true, ListenPort: 8443, IsStatefulSet: true,
 			ZoneSpread: true, LongStartup: true,
+			// Each claim holds the whole tenant (its baseline and the tail since
+			// the last reign), bounded by the heap the rows live in.
+			HasPVC: true, Storage: "10Gi", DataMountPath: StratumJournalDir, MemberClaims: true,
 			// Measured 2026-09-19 on the live fleet: ~10m steady per replica.
 			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "50m", JavaHeap: memory.GetStratumHeapMib(), JavaHeapMin: memory.GetJavaInitialMib()}))
 	}
 
-	// redo: Stratum's durability (decisions/stratum-per-tenant-2026-10-25.md in
+	// redo: Stratum's durability before stratum#87, which no Stratum calls now
+	// that each journals to its members' claims. Removing it (its workload,
+	// grants and restore requirements) is #98's, once kernel provisions
+	// tenants; until then it renders as before.
+	//
+	// It was Stratum's durability (decisions/stratum-per-tenant-2026-10-25.md in
 	// tacplus-dev/roadmap), so it is rendered whenever Stratum is: always, as
 	// the people tenant always has a Stratum. One /system instance, redo, in
 	// the platform namespace, never replicated: every tenant's Stratum calls it
@@ -1755,6 +1806,22 @@ failureThreshold: 60
 {{- define "schematic.grpcProbe8443" -}}
 grpc:
   port: 8444
+initialDelaySeconds: 10
+periodSeconds: 10
+timeoutSeconds: 5
+failureThreshold: 3
+{{- end }}
+
+{{/*
+Readiness for stratum only (stratum#102). Stratum's "" status is SERVING before
+its first reign finishes; the named service stratum.Reign is SERVING only while
+this member is in sync with the reign the sequencer last completed. Startup
+keeps "" (schematic.startupProbeStratum) and liveness the TCP accept.
+*/}}
+{{- define "schematic.readinessProbeStratum" -}}
+grpc:
+  port: 8444
+  service: stratum.Reign
 initialDelaySeconds: 10
 periodSeconds: 10
 timeoutSeconds: 5
@@ -2514,13 +2581,15 @@ spec:
 		probeHelper = "schematic.grpcProbe8443"
 		startupProbeHelper = "schematic.startupProbe8443"
 	}
-	// stratum's cold start includes the replay of its tenant's log from redo,
-	// which the shared 300s startup budget is too tight for — stratum-2 was
+	// stratum's cold start includes the reign that rebuilds its tenant from the
+	// members' journals (from redo before stratum#87), which the shared 300s
+	// startup budget is too tight for — stratum-2 was
 	// SIGTERM'd twice mid-replay on a live rolling restart. Give stratum alone a
 	// longer budget (LongStartup); the shared helper still applies to every
 	// other service.
 	if svc.LongStartup {
 		startupProbeHelper = "schematic.startupProbeStratum"
+		probeHelper = "schematic.readinessProbeStratum" // stratum#102: Ready only once a reign holds this member
 	}
 	// eventbus needs a far longer liveness budget than the shared 30s: its
 	// embedded broker makes every restart a rebalance storm it must be allowed
@@ -2685,8 +2754,14 @@ spec:
 		}
 		if svc.HasPVC {
 			mode := "ReadWriteOnce"
-			if installation {
+			if installation || svc.MemberClaims {
 				mode = "ReadWriteOncePod"
+			}
+			if svc.MemberClaims {
+				ssBuf.WriteString(`  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Retain
+    whenDeleted: Delete
+`)
 			}
 			ssBuf.WriteString(fmt.Sprintf(`  volumeClaimTemplates:
   - metadata:

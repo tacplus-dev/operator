@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -156,13 +157,15 @@ func TestStratumBootstrapCarriesMemberPort(t *testing.T) {
 // the port on every address all the same.
 func TestStratumBootstrapAdvertisesItsMember(t *testing.T) {
 	cfg := deploymentFixtureConfig()
-	cfg.Topology.StratumMembers = 2
+	cfg.Topology.StratumMembers = 3
 	configs := configValuesIn(t, writeDeploymentFixture(t, cfg))
 	for key, host := range map[string]string{
 		"stratum-acme0":   "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
 		"stratum-acme1":   "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
+		"stratum-acme2":   "stratum-acme-2.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
 		"stratum-people0": "stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local",
 		"stratum-people1": "stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local",
+		"stratum-people2": "stratum-people-2.stratum-people.tac-prod-00000001.svc.cluster.local",
 	} {
 		var fields map[string]any
 		if err := yaml.Unmarshal([]byte(configs[key]), &fields); err != nil {
@@ -181,8 +184,8 @@ func TestStratumBootstrapAdvertisesItsMember(t *testing.T) {
 			t.Errorf("%s instance_id = %v, want %q", key, got, want)
 		}
 	}
-	if _, ok := configs["stratum-acme2"]; ok {
-		t.Error("a bootstrap for a third member of two")
+	if _, ok := configs["stratum-acme3"]; ok {
+		t.Error("a bootstrap for a fourth member of three")
 	}
 }
 
@@ -232,7 +235,7 @@ func TestBootstrapTenantsCarryEachTenantsStratumSeeds(t *testing.T) {
 	cfg := deploymentFixtureConfig()
 	cfg.Tenants = []string{"acme", "beta", "restore"}
 	cfg.TenantIds = map[string]string{"acme": "a1b2c3d4", "beta": "b1c2d3e4"}
-	cfg.Topology.StratumMembers = 2
+	cfg.Topology.StratumMembers = 3
 	dc, err := BuildDeployConfigs(writeDeploymentFixture(t, cfg))
 	if err != nil {
 		t.Fatal(err)
@@ -245,14 +248,17 @@ func TestBootstrapTenantsCarryEachTenantsStratumSeeds(t *testing.T) {
 		"acme": {"a1b2c3d4", []string{
 			"stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
 			"stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
+			"stratum-acme-2.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
 		}},
 		"beta": {"b1c2d3e4", []string{
 			"stratum-beta-0.stratum-beta.tac-prod-b1c2d3e4.svc.cluster.local:5001",
 			"stratum-beta-1.stratum-beta.tac-prod-b1c2d3e4.svc.cluster.local:5001",
+			"stratum-beta-2.stratum-beta.tac-prod-b1c2d3e4.svc.cluster.local:5001",
 		}},
 		"people": {"", []string{
 			"stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
 			"stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
+			"stratum-people-2.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
 		}},
 	}
 	if len(got) != len(want) {
@@ -296,17 +302,21 @@ func TestBootstrapTenantsCarryStratumSeedsInTheOneNamespace(t *testing.T) {
 		if want := cfg.GetTenantIds()[name]; bt.GetTid() != want {
 			t.Errorf("%s tid = %q, want %q", name, bt.GetTid(), want)
 		}
-		want := []string{"stratum-" + name + "-0.stratum-" + name + ".schematic.svc.cluster.local:5001"}
+		var want []string
+		for i := range 3 {
+			want = append(want, fmt.Sprintf("stratum-%s-%d.stratum-%s.schematic.svc.cluster.local:5001", name, i, name))
+		}
 		if !slices.Equal(bt.GetStratumSeedMembers(), want) {
 			t.Errorf("%s stratum_seed_members = %v, want %v", name, bt.GetStratumSeedMembers(), want)
 		}
 	}
 }
 
-// topology.stratum_members is 1 to 64: kernel carries at most 64 seed members
-// a tenant. 0 is unset, which is 1.
+// topology.stratum_members is 3 to 64: Stratum refuses fewer than 3 members
+// with W = 2 (stratum#87), and kernel carries at most 64 seed members a
+// tenant. 0 is unset, which is 3.
 func TestStratumMembersOutOfRangeIsRefused(t *testing.T) {
-	for _, n := range []int32{-1, 65} {
+	for _, n := range []int32{-1, 1, 2, 65} {
 		cfg := deploymentFixtureConfig()
 		cfg.Topology.StratumMembers = n
 		_, err := BuildDeployConfigs(writeDeploymentFixture(t, cfg))

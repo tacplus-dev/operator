@@ -38,7 +38,7 @@ func seaTrialsConfig() *protoOperator.Config {
 		Tenants:          []string{"alpha", "beta"},
 		TenantIds:        map[string]string{"alpha": "741kqltx", "beta": "ewqybj38"},
 		Topology: &protoOperator.Topology{
-			KernelNodes: 1, EventbusNodes: 1, GatewayNodes: 1, OauthNodes: 1, OpaNodes: 1, StratumMembers: 1,
+			KernelNodes: 1, EventbusNodes: 1, GatewayNodes: 1, OauthNodes: 1, OpaNodes: 1, StratumMembers: 3,
 			AppServices: map[string]int32{"llmproxy": 1, "doppelganger": 1, "tenantecho": 1, "coop": 1},
 		},
 	}

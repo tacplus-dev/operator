@@ -186,10 +186,10 @@ func refuseRetiredExternalIP(data []byte) error {
 // refuseRetiredStratumTopology reports an operator.yaml that still sets the
 // shared Stratum's topology.stratum_nodes, topology.stratum_search_nodes or
 // stratum_disk_persistence, in either spelling ConfigFromBytes accepts. The
-// fields are reserved now: Stratum is per tenant and in memory, the redo
-// service its durability (tacplus-dev/roadmap
-// decisions/stratum-per-tenant-2026-10-25.md, #2), and each tenant's member
-// count is topology.stratum_members. Without this the keys would be dropped and
+// fields are reserved now: Stratum is per tenant (tacplus-dev/roadmap
+// decisions/stratum-per-tenant-2026-10-25.md, #2), each member journalling to
+// its own claim (stratum#87), and each tenant's member count is
+// topology.stratum_members. Without this the keys would be dropped and
 // a deployment that asked for three writers would start one member per tenant.
 func refuseRetiredStratumTopology(data []byte) error {
 	var settings map[string]any
@@ -203,7 +203,7 @@ func refuseRetiredStratumTopology(data []byte) error {
 		if !snake && !lower {
 			return nil
 		}
-		return fmt.Errorf("%s is retired: Stratum is per tenant and in memory, the redo service its durability (tacplus-dev/roadmap decisions/stratum-per-tenant-2026-10-25.md); remove %s, and set topology.stratum_members for each tenant's member count (default 1)", key, key)
+		return fmt.Errorf("%s is retired: Stratum is per tenant (tacplus-dev/roadmap decisions/stratum-per-tenant-2026-10-25.md), each member journalling to its own claim (stratum#87); remove %s, and set topology.stratum_members for each tenant's member count (default 3)", key, key)
 	}
 	if err := retired(topology, "stratum_nodes", "stratumNodes"); err != nil {
 		return err

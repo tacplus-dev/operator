@@ -181,7 +181,7 @@ func TestInvalidDeploymentFailsGeneration(t *testing.T) {
 // tac-<deployment>.
 func TestPeerListsUseFullServiceNames(t *testing.T) {
 	// A tenant's Stratum seeds are state, not env, and name full names.
-	if got := StratumSeedMembers(deploymentConfig("prod"), "acme"); len(got) != 1 || got[0] != "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001" {
+	if got := StratumSeedMembers(deploymentConfig("prod"), "acme"); len(got) != 3 || got[0] != "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001" {
 		t.Errorf("StratumSeedMembers = %v", got)
 	}
 }
