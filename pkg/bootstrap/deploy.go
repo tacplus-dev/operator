@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -72,6 +73,19 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 		return nil, err
 	}
 	if err := helm.ValidateStratumMembers(cfg); err != nil {
+		return nil, err
+	}
+	// The fleet's public roots, for every bootstrap file the chassis reads as
+	// grpcconfig.Config (tacplus#1300), checked before anything is written.
+	// Kernel's bootstrap is a kernel.Config, which has no such field: kernel
+	// pins its external CAs in root_certs. An expired root is rendered: the
+	// chassis skips it.
+	publicRootsText, err := readPublicRoots(cfgDir)
+	if err != nil {
+		return nil, err
+	}
+	publicRoots, _, err := parsePublicRoots(publicRootsText, time.Now())
+	if err != nil {
 		return nil, err
 	}
 	// Where the platform runs; every endpoint below names it in full.
@@ -231,7 +245,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	}
 
 	buildSvc := func(name string, extra func(map[string]any)) ([]byte, error) {
-		fields, err := BuildBackendFields(trustedCAs, kernelEndpoints, spiffeTrustDomain, spiffeLocationPath)
+		fields, err := BuildBackendFields(trustedCAs, publicRoots, kernelEndpoints, spiffeTrustDomain, spiffeLocationPath)
 		if err != nil {
 			return nil, fmt.Errorf("building %s config: %w", name, err)
 		}
@@ -394,7 +408,7 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	}
 
 	gatewayConfigYAML, err := BuildGatewayServiceConfig(
-		trustedCAs, gatewayOpts, spiffeTrustDomain, spiffeLocationPath, kernelEndpoints...,
+		trustedCAs, publicRoots, gatewayOpts, spiffeTrustDomain, spiffeLocationPath, kernelEndpoints...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("building gateway config: %w", err)

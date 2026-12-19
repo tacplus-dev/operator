@@ -35,12 +35,13 @@ func publicUniConfig(uc *protoOperatorV1.UniConfig) (*protoOperatorV1.UniConfig,
 		return nil, fmt.Errorf("uni-config: operator: cannot serialize Config")
 	}
 	public := &protoOperatorV1.UniConfig{
-		Operator:       string(operator),
-		Services:       make(map[string]string, len(uc.Services)),
-		OpaPolicies:    maps.Clone(uc.OpaPolicies),
-		SecretVersions: maps.Clone(uc.SecretVersions),
-		TraceId:        uc.TraceId,
-		Noop:           uc.Noop,
+		Operator:        string(operator),
+		Services:        make(map[string]string, len(uc.Services)),
+		OpaPolicies:     maps.Clone(uc.OpaPolicies),
+		SecretVersions:  maps.Clone(uc.SecretVersions),
+		PublicRootCerts: uc.PublicRootCerts,
+		TraceId:         uc.TraceId,
+		Noop:            uc.Noop,
 	}
 	for _, name := range sortedKeys(uc.GetServices()) {
 		service, err := publicServiceConfig(name, uc.Services[name])

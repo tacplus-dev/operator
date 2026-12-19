@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -495,6 +496,9 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 	if err := checkPublicConfig(uc); err != nil {
 		return err
 	}
+	if _, _, err := parsePublicRoots(uc.GetPublicRootCerts(), time.Now()); err != nil {
+		return fmt.Errorf("uni-config: public_root_certs: %w", err)
+	}
 
 	var providers *protoOauth.Config
 	for _, name := range sortedKeys(uc.GetServices()) {
@@ -662,8 +666,9 @@ func opaPolicyPath(key string) (string, error) {
 }
 
 // AssembleUniConfig reads a config directory, as a deployment commits it
-// (operator.yaml, images.yaml, services/, secret-versions.yaml) plus, if
-// present, its crypto.yaml and service-secrets.yaml, into a uni-config.
+// (operator.yaml, images.yaml, services/, secret-versions.yaml, and
+// public-roots.pem if present) plus, if present, its crypto.yaml and
+// service-secrets.yaml, into a uni-config.
 // deploy.list, a local development filter, is not part of it, and a tenant's
 // configuration (tenants/<name>/) is refused: it is that tenant's own
 // uni-config's.
@@ -708,12 +713,23 @@ func AssembleUniConfig(dir string) (*protoOperatorV1.UniConfig, error) {
 		return nil, err
 	}
 
+	// The fleet's public roots: assemble is where a malformed set stops the
+	// pipeline. An expired root does not: uni-config assemble warns of it.
+	publicRoots, err := readPublicRoots(dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := parsePublicRoots(publicRoots, time.Now()); err != nil {
+		return nil, err
+	}
+
 	uc := &protoOperatorV1.UniConfig{
-		Operator:       string(opText),
-		Services:       map[string]string{},
-		OpaPolicies:    map[string]string{},
-		Secrets:        secrets,
-		SecretVersions: versions,
+		Operator:        string(opText),
+		Services:        map[string]string{},
+		OpaPolicies:     map[string]string{},
+		Secrets:         secrets,
+		SecretVersions:  versions,
+		PublicRootCerts: publicRoots,
 	}
 
 	servicesDir := filepath.Join(dir, "services")
@@ -877,6 +893,11 @@ func ExpandUniConfig(uc *protoOperatorV1.UniConfig, dir string) error {
 	}
 	if err := writeConfigFile(filepath.Join(dir, ServiceSecretsFile), data); err != nil {
 		return err
+	}
+	if uc.GetPublicRootCerts() != "" {
+		if err := writeConfigFile(filepath.Join(dir, PublicRootsFile), []byte(uc.GetPublicRootCerts())); err != nil {
+			return err
+		}
 	}
 
 	for name, text := range uc.GetServices() {
