@@ -197,9 +197,13 @@ func TestPigeonsNamespaces(t *testing.T) {
 // No operator source names people as a built-in tenant (kernel#142): a
 // personal identity tenant is one the fleet declares, under any name. Tests
 // and the generated tacplus tree are not scanned; "people" stays an ordinary
-// word.
+// word. The one exception is the retired tenant's name and tid, declared in
+// this package so the operator can refuse it: those two lines carry the
+// retired marker, and no other line may.
 func TestNoSourceNamesABuiltInPeopleTenant(t *testing.T) {
 	hardwired := regexp.MustCompile("(?i)people_?(tenant|tid)|tenants/people|stratum-people|\\b00000001\\b|[\"'`]people[\"'`]")
+	const retiredMarker = "// kernel#142: retired, refused"
+	marked := 0
 	scanned := 0
 	for _, dir := range []string{"cmd", "pkg", "proto", "helm", "scripts"} {
 		root := filepath.Join("..", "..", dir)
@@ -212,8 +216,17 @@ func TestNoSourceNamesABuiltInPeopleTenant(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for _, m := range hardwired.FindAll(data, -1) {
-				t.Errorf("%s names %s", path, m)
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.HasSuffix(line, retiredMarker) {
+					marked++
+					if path != filepath.Join("..", "..", "pkg", "deployment", "deployment.go") {
+						t.Errorf("%s carries the retired marker: only pkg/deployment declares the retired tenant", path)
+					}
+					continue
+				}
+				for _, m := range hardwired.FindAllString(line, -1) {
+					t.Errorf("%s names %s", path, m)
+				}
 			}
 			scanned++
 			return nil
@@ -224,5 +237,8 @@ func TestNoSourceNamesABuiltInPeopleTenant(t *testing.T) {
 	}
 	if scanned < 50 {
 		t.Fatalf("scanned %d files", scanned)
+	}
+	if marked != 2 {
+		t.Errorf("%d lines carry the retired marker, want the retired tenant's name and tid", marked)
 	}
 }

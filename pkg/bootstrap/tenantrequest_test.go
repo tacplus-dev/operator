@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	protoTenantTypes "github.com/tacplus-dev/operator/tacplus/types/common/tenanttypes"
 )
 
 // handRule is a namespace rule tenants/<name>/oauth.yaml cannot express — the
@@ -531,11 +533,28 @@ func TestSyncTenantRulesRemovesStaleUserRoleRules(t *testing.T) {
 	}
 }
 
-// TestSyncTenantRulesAddsPersonRoleRule: a static.rego from before the person
-// rule existed gains it once on sync; the hand-written rule stays and a second
-// run changes nothing.
+// declarePersonalIdentity makes dir's operator.yaml declare a personal
+// identity tenant type (kernel#142).
+func declarePersonalIdentity(t *testing.T, dir string) {
+	t.Helper()
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TenantTypes = append(cfg.TenantTypes, &protoTenantTypes.TenantType{
+		Name: "people", Singleton: true, Protected: true, PersonalIdentity: true,
+		Selection: protoTenantTypes.TenantServiceSelection_TENANT_SERVICE_SELECTION_FIXED})
+	if err := SaveSettings(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSyncTenantRulesAddsPersonRoleRule: with a personal identity tenant type
+// declared, a static.rego without the person rule gains it once on sync; the
+// hand-written rule stays and a second run changes nothing.
 func TestSyncTenantRulesAddsPersonRoleRule(t *testing.T) {
 	dir := approveTestDir(t, true)
+	declarePersonalIdentity(t, dir)
 	staticPath := filepath.Join(OPAPolicyDir(dir), "grants", "static.rego")
 	writeTestFile(t, staticPath, "package entitlements.grants\n\ndefault roles := set()\n"+handRoleRule)
 
@@ -555,5 +574,40 @@ func TestSyncTenantRulesAddsPersonRoleRule(t *testing.T) {
 	}
 	if got := fileText(t, staticPath); got != after {
 		t.Errorf("second run changed static.rego:\n%s", got)
+	}
+}
+
+// TestSyncTenantRulesRemovesPersonRoleRuleWithoutTheRole: with no personal
+// identity tenant type declared, kernel mints no personal token, and sync
+// removes the generated person rule a static.rego holds (one written before
+// the role was declared, or after it was dropped); the hand-written rule
+// stays, approve-tenant does the same, and a second run changes nothing.
+func TestSyncTenantRulesRemovesPersonRoleRuleWithoutTheRole(t *testing.T) {
+	dir := approveTestDir(t, true)
+	staticPath := filepath.Join(OPAPolicyDir(dir), "grants", "static.rego")
+	writeTestFile(t, staticPath, defaultGrantsRego+personRoleRule+handRoleRule)
+
+	if err := SyncTenantRules(dir, "acme"); err != nil {
+		t.Fatalf("SyncTenantRules: %v", err)
+	}
+	after := fileText(t, staticPath)
+	if after != defaultGrantsRego+handRoleRule {
+		t.Fatalf("static.rego =\n%s\nwant the person rule gone and the rest kept", after)
+	}
+	if err := SyncTenantRules(dir, "acme"); err != nil {
+		t.Fatalf("second SyncTenantRules: %v", err)
+	}
+	if got := fileText(t, staticPath); got != after {
+		t.Errorf("second run changed static.rego:\n%s", got)
+	}
+
+	writeTestFile(t, staticPath, defaultGrantsRego+personRoleRule+handRoleRule)
+	writeTestFile(t, TenantRequestPath(dir, "beta"),
+		"providers:\n  - enable: true\n    issuer_url: https://idp.beta.example\n    client_id: beta-web\n    client_secret: s\n")
+	if err := ApproveTenant(dir, "beta"); err != nil {
+		t.Fatalf("ApproveTenant: %v", err)
+	}
+	if got := fileText(t, staticPath); strings.Contains(got, personRoleRule) {
+		t.Errorf("approve-tenant kept the person rule without the role:\n%s", got)
 	}
 }

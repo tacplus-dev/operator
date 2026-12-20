@@ -31,15 +31,19 @@ type kernelConfigState struct {
 
 var kernelRefusalProbeTimeout = 5 * time.Second
 
-// Records returns nil while the kernel cannot confirm a complete snapshot.
-// A confirmed directory may contain zero active tenants. Only the three
+// Records reads kernel's tenant directory. read is true only for a snapshot
+// kernel confirms complete (Ready), and only then is state the directory: it
+// may hold no tenant at all (none is built in, kernel#142). Every other
+// outcome (no state client yet, a failed or timed-out fetch, a snapshot not
+// Ready) is read false, never an empty state, so no caller can take a read
+// that did not happen for a directory that holds nothing. Only the three
 // public fields are adapted for the existing chart renderer.
-func (k *kernelConfigState) Records() (*protoKernel.ConfigState, error) {
+func (k *kernelConfigState) Records() (state *protoKernel.ConfigState, read bool, err error) {
 	fetch := k.fetch
 	if fetch == nil {
 		c := k.client.Load()
 		if c == nil {
-			return nil, nil
+			return nil, false, nil
 		}
 		fetch = c.Directory().Fetch
 	}
@@ -51,21 +55,21 @@ func (k *kernelConfigState) Records() (*protoKernel.ConfigState, error) {
 		switch status.Code(err) {
 		case codes.PermissionDenied, codes.Unimplemented:
 			if k.seen.Load() {
-				return nil, nil
+				return nil, false, nil
 			}
-			return nil, fmt.Errorf("kernel refuses this operator's tenant directory read: %w", err)
+			return nil, false, fmt.Errorf("kernel refuses this operator's tenant directory read: %w", err)
 		}
-		return nil, nil
+		return nil, false, nil
 	}
 	if !directory.GetReady() {
-		return nil, nil
+		return nil, false, nil
 	}
 	k.seen.Store(true)
-	state := &protoKernel.ConfigState{}
+	state = &protoKernel.ConfigState{}
 	for _, entry := range directory.GetTenants() {
 		state.Tenants = append(state.Tenants, &protoKernel.Tenant{Name: entry.GetName(), Tid: entry.GetTid(), Status: entry.GetStatus()})
 	}
-	return state, nil
+	return state, true, nil
 }
 
 // OnDirectoryChange wakes the single reconcile loop. One pending wakeup

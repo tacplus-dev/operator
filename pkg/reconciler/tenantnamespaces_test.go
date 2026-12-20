@@ -209,6 +209,29 @@ func TestSyncTenantNamespacesDeletesRemovedTenants(t *testing.T) {
 	}
 }
 
+// TestSyncTenantNamespacesRefusesTheRetiredPeopleTenant: a cluster a kernel
+// before 3.0 ran on still holds the built-in people tenant's TenantNamespace
+// (tid 00000001). No tenant names it in 3.0, so pruning would delete every
+// person's data; there is no in-place upgrade, so the pass is refused, loudly
+// and before anything is created or deleted, even when it may prune.
+func TestSyncTenantNamespacesRefusesTheRetiredPeopleTenant(t *testing.T) {
+	for _, prune := range []bool{true, false} {
+		var created []string
+		cl := tenantNamespaceTestClient(t, readyTrue, &created,
+			existingTenantNamespace("people", "00000001"), existingTenantNamespace("gone", "z9y8x7w6"))
+		r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
+
+		_, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), prune)
+		if err == nil || !strings.Contains(err.Error(), "tac-prod/00000001") || !strings.Contains(err.Error(), "deploy 3.0 fresh") {
+			t.Fatalf("prune=%v: syncTenantNamespaces = %v, want the retired people tenant refused", prune, err)
+		}
+		got := listTenantNamespaces(t, cl)
+		if _, ok := got["00000001"]; !ok || len(got) != 2 || len(created) != 0 {
+			t.Errorf("prune=%v: TenantNamespaces = %v, created %v; want both kept and none created", prune, got, created)
+		}
+	}
+}
+
 // TestSyncTenantNamespacesKeepsUnreadTenants: until kernel's records are
 // read, a TenantNamespace of a tenant missing from this pass may be a record
 // tenant's, so none is deleted.

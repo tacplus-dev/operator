@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/tacplus-dev/operator/tacplus/grants"
+	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 	protoFilesystem "github.com/tacplus-dev/operator/tacplus/types/sys/filesystem"
 )
 
@@ -105,7 +106,7 @@ func TestDefaultOPAPolicyUsesGeneratedGrantNames(t *testing.T) {
 // is the only answer for a token that asserts nothing, and every rule that
 // produces roles must read the groups claim to do it.
 func TestDefaultIdpPolicyFailsClosedWithoutGroupsClaim(t *testing.T) {
-	bundle := DefaultOPABundle([]string{"https://idp.example.com"}, nil)
+	bundle := DefaultOPABundle([]string{"https://idp.example.com"}, nil, false)
 	var claims string
 	for _, sub := range bundle.GetDirectories() {
 		if sub.GetName() != "idp" {
@@ -188,7 +189,7 @@ func TestTenantNamespaceRuleForConfiguredIdp(t *testing.T) {
 		t.Fatalf("LoadTenantIdps = %+v, want %+v", idps, want)
 	}
 
-	rego := bundleFile(t, DefaultOPABundle(nil, idps), "tenants", "namespace.rego")
+	rego := bundleFile(t, DefaultOPABundle(nil, idps, false), "tenants", "namespace.rego")
 
 	if !strings.Contains(rego, `default namespace := ""`) {
 		t.Error("tenants/namespace.rego does not default the namespace to empty")
@@ -209,7 +210,7 @@ func TestTenantNamespaceRuleForConfiguredIdp(t *testing.T) {
 	}
 
 	// The eval rules must actually read it, or the rule above is dead weight.
-	main := bundleFile(t, DefaultOPABundle(nil, idps), "", "main.rego")
+	main := bundleFile(t, DefaultOPABundle(nil, idps, false), "", "main.rego")
 	if !strings.Contains(main, "import data.entitlements.tenants") ||
 		!strings.Contains(main, `"namespace": tenants.namespace`) {
 		t.Errorf("main.rego does not put the tenant namespace in the eval result:\n%s", main)
@@ -223,7 +224,7 @@ func TestSharedIssuerGetsNoIssuerOnlyRule(t *testing.T) {
 		{IssuerURL: "https://shared.example", ClientID: "a", TenantNamespace: "/tenants/acme"},
 		{IssuerURL: "https://shared.example", ClientID: "b", TenantNamespace: "/tenants/beta"},
 		{IssuerURL: "https://solo.example", ClientID: "c", TenantNamespace: "/tenants/acme"},
-	}), "tenants", "namespace.rego")
+	}, false), "tenants", "namespace.rego")
 
 	if strings.Contains(rego, "namespace := \"/tenants/acme\" if {\n\tinput.claims.origin_iss == \"https://shared.example\"\n}") ||
 		strings.Contains(rego, "namespace := \"/tenants/beta\" if {\n\tinput.claims.origin_iss == \"https://shared.example\"\n}") {
@@ -280,7 +281,7 @@ func TestTenantNamespaceRuleForClaimMatcher(t *testing.T) {
 		t.Fatalf("LoadTenantIdps = %+v, want %+v", idps, want)
 	}
 
-	rego := bundleFile(t, DefaultOPABundle(nil, idps), "tenants", "namespace.rego")
+	rego := bundleFile(t, DefaultOPABundle(nil, idps, false), "tenants", "namespace.rego")
 	for _, want := range []string{
 		"namespace := \"/tenants/acme\" if {\n\tinput.claims.provider_iss == \"https://accounts.google.com\"\n\tinput.claims[\"hd\"] == \"acme.com\"\n}",
 		"namespace := \"/tenants/beta\" if {\n\tinput.claims.origin_iss == \"https://accounts.google.com\"\n\taud_matches(\"beta-web\")\n}",
@@ -404,43 +405,110 @@ func TestTenantNamespaceRuleForEmailDomain(t *testing.T) {
 		t.Fatalf("LoadTenantIdps = %+v, want %+v", idps, want)
 	}
 
-	rego := bundleFile(t, DefaultOPABundle(nil, idps), "tenants", "namespace.rego")
+	rego := bundleFile(t, DefaultOPABundle(nil, idps, false), "tenants", "namespace.rego")
 	rule := "namespace := \"/tenants/acme\" if {\n\tinput.claims.provider_iss == \"https://accounts.google.com\"\n\tinput.claims[\"email_domain\"] == \"acme.com\"\n}"
 	if !strings.Contains(rego, rule) {
 		t.Errorf("tenants/namespace.rego is missing rule:\n%s\n\ngot:\n%s", rule, rego)
 	}
 }
 
-// TestDefaultPolicyMakesUnroutedPeopleAPerson: a login from Apple, Google or a
-// Microsoft directory that no tenant routes holds role "person" — kernel mints
-// it a personal token, and without a role its entitlements are empty. A login a
-// tenant routes, or one from any other issuer, does not.
+// TestDefaultPolicyMakesUnroutedPeopleAPerson: when the fleet declares a
+// personal identity tenant type, a login from Apple, Google or a Microsoft
+// directory that no tenant routes holds role "person" — kernel mints it a
+// personal token, and without a role its entitlements are empty. A login a
+// tenant routes, or one from any other issuer, does not; and with no such type
+// declared, kernel mints no personal token and no login is a person.
 func TestDefaultPolicyMakesUnroutedPeopleAPerson(t *testing.T) {
 	if _, err := exec.LookPath("opa"); err != nil {
 		t.Skip("opa not on PATH")
 	}
-	dir := t.TempDir()
-	idps := []TenantIdp{{IssuerURL: "https://accounts.google.com", ClaimKey: "email_domain", ClaimValue: "thescottsweb.com", TenantNamespace: "/tenants/scottsweb"}}
-	if err := WriteDefaultOPAPolicy(dir, []string{"https://keycloak.example/realms/acme"}, idps); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, tc := range []struct {
-		name   string
-		claims map[string]any
-		want   []string
-	}{
-		{"gmail", map[string]any{"origin_iss": "https://accounts.google.com", "provider_iss": "https://accounts.google.com", "email_domain": "gmail.com"}, []string{"person"}},
-		{"apple", map[string]any{"origin_iss": "https://appleid.apple.com", "provider_iss": "https://appleid.apple.com"}, []string{"person"}},
-		{"microsoft directory", map[string]any{"origin_iss": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0", "provider_iss": "https://login.microsoftonline.com/common/v2.0"}, []string{"person"}},
-		{"microsoft common is no token issuer", map[string]any{"origin_iss": "https://login.microsoftonline.com/common/v2.0"}, []string{}},
-		{"routed into scottsweb", map[string]any{"origin_iss": "https://accounts.google.com", "provider_iss": "https://accounts.google.com", "email_domain": "thescottsweb.com"}, []string{}},
-		{"keycloak", map[string]any{"origin_iss": "https://keycloak.example/realms/unknown"}, []string{}},
-	} {
-		got := opaEval(t, dir, map[string]any{"claims": tc.claims}, "data.entitlements.roles")
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: roles = %v, want %v", tc.name, got, tc.want)
+	for _, declared := range []bool{true, false} {
+		dir := t.TempDir()
+		idps := []TenantIdp{{IssuerURL: "https://accounts.google.com", ClaimKey: "email_domain", ClaimValue: "thescottsweb.com", TenantNamespace: "/tenants/scottsweb"}}
+		if err := WriteDefaultOPAPolicy(dir, []string{"https://keycloak.example/realms/acme"}, idps, declared); err != nil {
+			t.Fatal(err)
 		}
+		person := []string{}
+		if declared {
+			person = []string{"person"}
+		}
+
+		for _, tc := range []struct {
+			name   string
+			claims map[string]any
+			want   []string
+		}{
+			{"gmail", map[string]any{"origin_iss": "https://accounts.google.com", "provider_iss": "https://accounts.google.com", "email_domain": "gmail.com"}, person},
+			{"apple", map[string]any{"origin_iss": "https://appleid.apple.com", "provider_iss": "https://appleid.apple.com"}, person},
+			{"microsoft directory", map[string]any{"origin_iss": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0", "provider_iss": "https://login.microsoftonline.com/common/v2.0"}, person},
+			{"microsoft common is no token issuer", map[string]any{"origin_iss": "https://login.microsoftonline.com/common/v2.0"}, []string{}},
+			{"routed into scottsweb", map[string]any{"origin_iss": "https://accounts.google.com", "provider_iss": "https://accounts.google.com", "email_domain": "thescottsweb.com"}, []string{}},
+			{"keycloak", map[string]any{"origin_iss": "https://keycloak.example/realms/unknown"}, []string{}},
+		} {
+			got := opaEval(t, dir, map[string]any{"claims": tc.claims}, "data.entitlements.roles")
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("declared=%v %s: roles = %v, want %v", declared, tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
+// The role "person" is rendered only when the fleet declares a personal
+// identity tenant type, on every path that writes the default grants: the
+// bundle itself, init-opa, and the policy deploy builds when the config dir
+// has no services/opa. Without one, kernel mints no personal token, and the
+// policy grants nothing that rests on that refusal alone.
+func TestPersonRoleRuleOnlyWithPersonalIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  *protoOperator.Config
+		want bool
+	}{
+		{"declared", personalFixtureConfig(), true},
+		{"typed, none personal", typedFixtureConfig(), false},
+		{"no types", deploymentFixtureConfig(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := declaresPersonalIdentity(tc.cfg); got != tc.want {
+				t.Fatalf("declaresPersonalIdentity = %v, want %v", got, tc.want)
+			}
+			grants := bundleFile(t, DefaultOPABundle(nil, nil, declaresPersonalIdentity(tc.cfg)), "grants", "static.rego")
+			if got := strings.Contains(grants, personRoleRule); got != tc.want {
+				t.Errorf("bundle grants hold the person rule = %v, want %v:\n%s", got, tc.want, grants)
+			}
+
+			dir := writeDeploymentFixture(t, tc.cfg)
+			// opa runs and the config dir has no services/opa: deploy builds the default policy.
+			writeTestFile(t, filepath.Join(dir, "services", "opa.yaml"), "{}\n")
+			kernel, err := BuildKernelConfigProto(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deployed := bundleFile(t, kernel.GetConfigs().GetOpaConfig().GetEntitlementsPolicy().GetBundle(), "grants", "static.rego")
+			if got := strings.Contains(deployed, personRoleRule); got != tc.want || !strings.Contains(deployed, "package entitlements.grants") {
+				t.Errorf("deployed grants hold the person rule = %v, want %v:\n%s", got, tc.want, deployed)
+			}
+
+			// A services/opa/grants/static.rego carried over with the person rule:
+			// deploy refuses it unless the role is declared, and init-opa rewrites
+			// it to what the declarations say.
+			staticPath := filepath.Join(OPAPolicyDir(dir), "grants", "static.rego")
+			writeTestFile(t, filepath.Join(OPAPolicyDir(dir), "main.rego"), "package entitlements\n")
+			writeTestFile(t, staticPath, defaultGrantsRego+personRoleRule)
+			if _, err := BuildKernelConfigProto(dir); (err == nil) != tc.want || (err != nil && !strings.Contains(err.Error(), "declares no personal_identity tenant type")) {
+				t.Errorf("deploy with a carried-over person rule: err = %v, want refused = %v", err, !tc.want)
+			}
+			if err := InitOPA(dir); err != nil {
+				t.Fatal(err)
+			}
+			written := fileText(t, staticPath)
+			if got := strings.Contains(written, personRoleRule); got != tc.want {
+				t.Errorf("init-opa grants hold the person rule = %v, want %v:\n%s", got, tc.want, written)
+			}
+			if _, err := BuildKernelConfigProto(dir); err != nil {
+				t.Errorf("deploy after init-opa: %v", err)
+			}
+		})
 	}
 }
 
@@ -454,7 +522,7 @@ func TestDefaultPolicyRoutesEveryRoleToItsTenant(t *testing.T) {
 	}
 	dir := t.TempDir()
 	idps := []TenantIdp{{IssuerURL: "https://accounts.google.com", ClaimKey: "email_domain", ClaimValue: "thescottsweb.com", TenantNamespace: "/tenants/alpha"}}
-	if err := WriteDefaultOPAPolicy(dir, []string{"https://accounts.google.com"}, idps); err != nil {
+	if err := WriteDefaultOPAPolicy(dir, []string{"https://accounts.google.com"}, idps, true); err != nil {
 		t.Fatal(err)
 	}
 

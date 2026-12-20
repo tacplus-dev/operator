@@ -89,7 +89,7 @@ func TestServiceConfigProviderPicksUpRecordTenants(t *testing.T) {
 	dir := recordTenantsTestDir(t)
 	before := dirFiles(t, dir)
 
-	provider := NewServiceConfigProvider(dir, recordTenantsTestState)
+	provider := NewServiceConfigProvider(dir, func() (*protoKernel.ConfigState, bool, error) { return recordTenantsTestState(), true, nil })
 	sc, err := provider(0)
 	if err != nil {
 		t.Fatal(err)

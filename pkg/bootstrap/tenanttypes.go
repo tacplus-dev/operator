@@ -15,6 +15,13 @@ import (
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
 
+// declaresPersonalIdentity reports whether cfg declares a tenant type carrying
+// personal_identity (kernel#142): only then does kernel mint personal tokens,
+// so only then does the OPA policy give role "person" (personRoleRule).
+func declaresPersonalIdentity(cfg *protoOperator.Config) bool {
+	return slices.ContainsFunc(cfg.GetTenantTypes(), (*protoTenantTypes.TenantType).GetPersonalIdentity)
+}
+
 // validateTenantTypes checks, at assembly, the tenant types operator.yaml
 // declares (tenant_types, tacplus#1273) and the tenants it types with them
 // (tenant_typing), so a bad declaration fails here and not in a kernel pod:

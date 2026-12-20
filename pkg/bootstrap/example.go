@@ -310,8 +310,12 @@ func InitOPA(cfgDir string) error {
 	if err != nil {
 		return fmt.Errorf("loading tenant IDP bindings: %w", err)
 	}
+	cfg, err := LoadConfig(cfgDir)
+	if err != nil {
+		return err
+	}
 
-	if err := WriteDefaultOPAPolicy(opaDir, issuers, tenantIdps); err != nil {
+	if err := WriteDefaultOPAPolicy(opaDir, issuers, tenantIdps, declaresPersonalIdentity(cfg)); err != nil {
 		return fmt.Errorf("writing OPA policy: %w", err)
 	}
 
@@ -503,6 +507,16 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 			// otherwise generate the default from IDP issuers in oauth.yaml.
 			opaDir := OPAPolicyDir(cfgDir)
 			if _, err := os.Stat(opaDir); err == nil {
+				// A static.rego written while the fleet declared a personal
+				// identity type keeps the generated person rule until something
+				// rewrites it: refuse it rather than deploy it.
+				if !declaresPersonalIdentity(opCfg) {
+					grantsPath := filepath.Join(opaDir, "grants", "static.rego")
+					if grants, err := os.ReadFile(grantsPath); err == nil && strings.Contains(string(grants), personRoleRule) {
+						return fmt.Errorf("%s gives role \"person\", but operator.yaml declares no personal_identity tenant type (kernel#142): "+
+							"run sync-tenant-rules for any tenant, or init-opa, to remove it", grantsPath)
+					}
+				}
 				policy, err := LoadOPAPolicy(opaDir, "data.entitlements.eval")
 				if err != nil {
 					return fmt.Errorf("loading OPA entitlements policy: %w", err)
@@ -529,7 +543,7 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 				if err != nil {
 					return fmt.Errorf("loading tenant IDP bindings: %w", err)
 				}
-				opaBundle := DefaultOPABundle(idpIssuers, tenantIdps)
+				opaBundle := DefaultOPABundle(idpIssuers, tenantIdps, declaresPersonalIdentity(opCfg))
 				cfg.EntitlementsPolicy = BuildOpaPolicy("data.entitlements.eval", opaBundle)
 			}
 			if policy, err := LoadOptionalOPAPolicy(ProxyPolicyDir(cfgDir), "data.proxypolicy.eval"); err != nil {

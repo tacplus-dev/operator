@@ -19,7 +19,7 @@ import (
 // operator read kernel's records.
 func TestKernelConfigStateBeforeKernelYieldsNoRecordTenants(t *testing.T) {
 	k := &kernelConfigState{}
-	if got, err := k.Records(); got != nil || err != nil {
+	if got, read, err := k.Records(); got != nil || read || err != nil {
 		t.Fatalf("Records() before the state client exists = %v, want nil", got)
 	}
 	sc, err := newServiceConfigProvider(recordTenantsTestDir(t), k.Records, true)(0)
@@ -59,7 +59,7 @@ func TestStartKernelConfigStateDoesNotBlockOnKernel(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got, err := k.Records(); got != nil || err != nil {
+	if got, read, err := k.Records(); got != nil || read || err != nil {
 		t.Fatalf("Records() with no kernel reachable = %v, want nil", got)
 	}
 }
