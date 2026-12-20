@@ -47,7 +47,7 @@ type DeployConfigs struct {
 	BootstrapYAMLs [][]byte
 	// PodConfigs holds the bootstrap YAML of every pod the chart renders but
 	// kernel's, keyed as the chart reads them (helm.BootstrapPod.ConfigKey:
-	// gateway0, eventbus1, stratum-acme0, redo0, tenantecho-acme0). A
+	// gateway0, eventbus1, stratum-acme0, tenantecho-acme0). A
 	// service's pods differ only in their own fields: advertise_host, a
 	// StatefulSet member's instance_id, and eventbus's and stratum's
 	// listen_address host (podConfig).
@@ -148,10 +148,6 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// stratum's seed_members is not in its holder entry: each tenant's are in
 	// its tenant-scope StratumTenantConfig (stratum#26), which kernel fills
 	// from its bootstrap tenants (kernel#34; addBootstrapTenants below).
-	// redo's data_dir is where the chart mounts its volume.
-	if rc := kernelConfig.Configs.RedoConfig; rc != nil {
-		rc.DataDir = helm.RedoDataDir
-	}
 	// stratum's local_journal is where the chart mounts each member's own claim
 	// (stratum#87): a Stratum without it refuses to start, and every tenant
 	// has one, so its holder entry must be there. The operator
@@ -501,16 +497,10 @@ func buildDeployConfigs(cfgDir string, pkiOverride *protoOperator.PKI, recordTen
 	// timedb and graphdb went to the boneyard 2026-08-25 (BIG GOAL 3, first
 	// move #1): out of the fleet build, protos deleted, no image published.
 
-	// redo takes the plain shape: its typed Config comes from the holder.
-	redoConfigYAML, err := buildSvc(redoServiceName, nil)
-	if err != nil {
-		return nil, err
-	}
-
 	for name, data := range map[string][]byte{
 		"echo": echoConfigYAML, "messaging": messagingConfigYAML, "mailbox": mailboxConfigYAML,
 		"gateway": gatewayConfigYAML, "eventbus": eventbusConfigYAML, "oauth": oauthConfigYAML,
-		"opa": opaConfigYAML, stratumServiceName: stratumConfigYAML, redoServiceName: redoConfigYAML,
+		"opa": opaConfigYAML, stratumServiceName: stratumConfigYAML,
 	} {
 		bases[name] = data
 	}

@@ -34,7 +34,7 @@ That one is what an upgrade to per-tenant Stratum leaves (#2): the shared `strat
 are gone, and nothing will bind those claims again. Each tenant's Stratum now has claims of its own
 (`data-stratum-<tenant>-<i>` in the tenant's namespace, stratum#87): kept past a scale-down like any StatefulSet's, but
 deleted by Kubernetes with their StatefulSet (`whenDeleted: Delete`), so a tenant dropped from the chart loses its
-journals. They also go with the tenant's namespace. redo's claim is `data-redo-0` in the platform namespace, `tac-<deployment>`. Kept claims cost
+journals. They also go with the tenant's namespace. Kept claims cost
 what their disks cost while unused, and a component scaled back up binds them again with whatever they hold: right for
 a restart, wrong after a version or key change. Run the command before scaling back up when the data must not come
 back, and once the component is gone for good.

@@ -397,22 +397,14 @@ const grpcHealthProbePort = 8444
 // render names exactly what runs and a moved tag changes nothing.
 const InitImage = "busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
 
-// redoServiceName is the redo service, rendered with Stratum.
-const redoServiceName = "redo"
-
-// RedoDataDir is where redo's volume is mounted, and so its
-// Config.data_dir in kernel's services holder (pkg/bootstrap): one constant,
-// so the two cannot disagree. It is redo's own default.
-const RedoDataDir = "/var/lib/redo"
-
 // StratumJournalDir is where each Stratum member's own claim is mounted, and
 // so Stratum's Config.local_journal.disk_dir in kernel's services holder
 // (pkg/bootstrap): one constant, so the two cannot disagree (stratum#87).
 const StratumJournalDir = "/var/lib/stratum"
 
 // StratumTenants are the tenants that get a Stratum of their own, in order:
-// every tenant cfg lists, once, but the reserved restore tenant. restore has
-// none: nothing runs in it since redo left it for /system (Jody, 2026-11-07).
+// every tenant cfg lists, once, but the reserved restore tenant. Nothing
+// runs in the restore tenant.
 // A personal identity tenant is one cfg lists, like any other (kernel#142).
 func StratumTenants(cfg *protoOperator.Config) []string {
 	seen := map[string]bool{deployment.RestoreTenant: true}
@@ -635,9 +627,6 @@ type serviceSpec struct {
 	// lands in: a tenant instance's tenant namespace in a deployment. Empty is
 	// the chart's one namespace, .Values.global.namespace (see nsRef).
 	Namespace string
-	// StorageClass names the StorageClass of the PVC's claim. Empty: the claim
-	// names none and the cluster's default class applies. Set on redo only.
-	StorageClass string
 	// DataMountPath is where the PVC is mounted. Empty: /app/data.
 	DataMountPath string
 	// MemberClaims makes a StatefulSet's claims each member's own for as long
@@ -678,11 +667,6 @@ type serviceSpec struct {
 	// set, which makes the heap look "used" when measuring. Kernel showed
 	// 1175Mi RSS against -Xms1g while doing almost nothing.
 	JavaHeapMin uint32
-	// GoMemLimit, in MiB, if non-zero, sets the GOMEMLIMIT env var (Go 1.19+) — Go's
-	// soft memory target. Set lower than MemLimit (commonly ~80%) so Go's GC
-	// triggers before the kernel OOM-killer fires. Same role as JavaHeap for
-	// the Go runtime.
-	GoMemLimit uint32
 }
 
 type serviceAccountTokenProjection struct {
@@ -1076,7 +1060,6 @@ const serviceLinksOffLine = "      enableServiceLinks: false\n"
 func envLines(svc serviceSpec) string {
 	var b strings.Builder
 	b.WriteString(javaOptsEnv(svc))
-	b.WriteString(goMemLimitEnv(svc))
 	if svc.WebAppHostPath != "" {
 		// Dev-mode webapp hot reload (operator.web_root): gateway reads
 		// WEB_ROOT and serves SPA files from disk instead of its image's.
@@ -1103,15 +1086,6 @@ func javaOptsEnv(svc serviceSpec) string {
 		opts += fmt.Sprintf(" -Xms%dm", svc.JavaHeapMin)
 	}
 	return fmt.Sprintf("        - name: JDK_JAVA_OPTIONS\n          value: \"%s -XX:+UseContainerSupport\"\n", opts)
-}
-
-// goMemLimitEnv returns a YAML env-var snippet that sets GOMEMLIMIT for Go
-// services. Empty string if GoMemLimit is not set.
-func goMemLimitEnv(svc serviceSpec) string {
-	if svc.GoMemLimit == 0 {
-		return ""
-	}
-	return fmt.Sprintf("        - name: GOMEMLIMIT\n          value: \"%dMiB\"\n", svc.GoMemLimit)
 }
 
 func falsePtr() *bool {
@@ -1249,8 +1223,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 
 	// Core always-on services.
 	// Resource defaults below are starting points. Memory sizing is a
-	// per-service responsibility — Java services get JavaHeap, Go services
-	// get GoMemLimit, all set lower than MemLimit to leave room for non-GC-
+	// per-service responsibility — set JavaHeap below MemLimit for non-GC-
 	// managed memory. Tune as each service's working set grows.
 	// Notable workloads:
 	//   - stratum: in-memory DB with in-memory result sets — needs to grow
@@ -1338,36 +1311,6 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			// Measured 2026-09-19 on the live fleet: ~10m steady per replica.
 			MemRequest: "1Gi", MemLimit: "2Gi", CpuRequest: "50m", JavaHeap: memory.GetStratumHeapMib(), JavaHeapMin: memory.GetJavaInitialMib()}))
 	}
-
-	// redo: Stratum's durability before stratum#87, which no Stratum calls now
-	// that each journals to its members' claims. Removing it (its workload,
-	// grants and restore requirements) is #98's, once kernel provisions
-	// tenants; until then it renders as before.
-	//
-	// It was Stratum's durability (decisions/stratum-per-tenant-2026-10-25.md in
-	// tacplus-dev/roadmap), and it is still rendered always, whatever tenants
-	// the fleet lists. One /system instance, redo, in
-	// the platform namespace, never replicated: every tenant's Stratum calls it
-	// (tenant -> /system), and it keeps their logs apart by the caller's tid
-	// (Jody, 2026-11-07, decisions/s2s-never-crosses-tenants-2026-10-31.md,
-	// addendum: "It leaves the restore tenant"; tacplus-dev/redo#19).
-	//
-	// A StatefulSet for its volumeClaimTemplate: the logs live on that volume,
-	// mounted at redo.Config.data_dir, and a local ack is durable once it is on
-	// it. Durable across a zone loss only on a regional class, which is
-	// cluster-scoped and so the cluster pipeline's: the chart only names it
-	// (Config.redo_storage_class).
-	//
-	// Storage 10Gi is the smallest regional balanced disk; the logs are
-	// compacted into each tenant's snapshot (redo.Config.compact_after), so
-	// they grow with the tenants' data, not with time.
-	svcs = append(svcs, withKernelServiceAuth(serviceSpec{
-		Name: redoServiceName, Replicas: 1, Image: g.imageRef(cfg, redoServiceName),
-		HasGRPC: true, ListenPort: 8443, IsStatefulSet: true,
-		HasPVC: true, Storage: "10Gi", StorageClass: cfg.GetRedoStorageClass(), DataMountPath: RedoDataDir,
-		// Measured nowhere yet: sized like the other small Go services.
-		MemRequest: "128Mi", MemLimit: "512Mi", CpuRequest: "50m", GoMemLimit: memory.GetRedoLimitMib(),
-	}))
 
 	// OAuth (OAuth2/OIDC broker) — always enabled.
 	svcs = append(svcs, withKernelServiceAuth(serviceSpec{Name: "oauth", Replicas: topo.OauthNodes, Image: g.imageRef(cfg, "oauth"), HasGRPC: true, ListenPort: 8443,
@@ -1516,7 +1459,7 @@ type BootstrapPod struct {
 	// tenantecho for tenantecho-acme's.
 	Service string
 	// Workload is its Deployment's or StatefulSet's name less the replica:
-	// gateway, stratum-acme, tenantecho-acme, redo.
+	// gateway, stratum-acme, tenantecho-acme.
 	Workload string
 	// ConfigKey is the values key of its bootstrap (configValueKey).
 	ConfigKey string
@@ -1889,7 +1832,7 @@ failureThreshold: 30
 
 {{/*
 Startup probe for stratum only. Cold start now includes warm Lucene index open
-plus redo-log replay, which exceeds the shared 300s budget above and got the
+plus journal replay, which exceeds the shared 300s budget above and got the
 pod SIGTERM'd mid-replay on a live rolling restart. ~30 minutes total.
 */}}
 {{- define "schematic.startupProbeStratum" -}}
@@ -2581,7 +2524,7 @@ spec:
 		startupProbeHelper = "schematic.startupProbe8443"
 	}
 	// stratum's cold start includes the reign that rebuilds its tenant from the
-	// members' journals (from redo before stratum#87), which the shared 300s
+	// members' journals, which the shared 300s
 	// startup budget is too tight for — stratum-2 was
 	// SIGTERM'd twice mid-replay on a live rolling restart. Give stratum alone a
 	// longer budget (LongStartup); the shared helper still applies to every
@@ -2767,10 +2710,10 @@ spec:
       name: data
     spec:
       accessModes: [%s]
-%s      resources:
+      resources:
         requests:
           storage: {{ %s }}
-`, mode, storageClassLine(svc), valuesRef(svc.Name, "storage")))
+`, mode, valuesRef(svc.Name, "storage")))
 		}
 		charts.Files[fmt.Sprintf("templates/%s/statefulset.yaml", svc.Name)] = ssBuf.Bytes()
 	} else {
@@ -2905,15 +2848,6 @@ func dataMountPath(svc serviceSpec) string {
 		return svc.DataMountPath
 	}
 	return "/app/data"
-}
-
-// storageClassLine is a volumeClaimTemplate's storageClassName, or nothing
-// when svc names no class.
-func storageClassLine(svc serviceSpec) string {
-	if svc.StorageClass == "" {
-		return ""
-	}
-	return fmt.Sprintf("      storageClassName: %q\n", svc.StorageClass)
 }
 
 func indentLines(s, prefix string) string {

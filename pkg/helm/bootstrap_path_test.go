@@ -44,7 +44,7 @@ func TestEveryServiceReadsItsBootstrapAtTheFixedPath(t *testing.T) {
 		}
 	}
 	for _, name := range []string{
-		"kernel", "gateway", "eventbus", "oauth", "opa", "redo", "messaging", "mailbox",
+		"kernel", "gateway", "eventbus", "oauth", "opa", "messaging", "mailbox",
 		"stratum-acme", "stratum-beta", "docmanager-acme", "docmanager-beta", "widgeter",
 	} {
 		if !seen[name] {

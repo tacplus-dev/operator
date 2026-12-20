@@ -12,7 +12,6 @@ import (
 // smaller than 4Gi: a claim that asks for less is not provisioned, and its pod
 // waits for good. On seatrials (2026-11-26) kernel's and eventbus's 2Gi claims
 // never bound while stratum's 5Gi did. No service's volume may ask for less.
-// (Stratum has none now: each tenant's is in memory, #2.)
 func TestNoVolumeBelowHyperdiskMinimum(t *testing.T) {
 	minimum := resource.MustParse("4Gi")
 	g := New("test", "1.2", nil, nil, nil)
@@ -34,7 +33,7 @@ func TestNoVolumeBelowHyperdiskMinimum(t *testing.T) {
 			t.Errorf("%s asks for a %s volume: below Hyperdisk Balanced's 4Gi minimum it is never provisioned on a C4A node", svc.Name, svc.Storage)
 		}
 	}
-	if volumes < 3 {
-		t.Fatalf("expected kernel, eventbus and redo to have volumes; found %d services with one", volumes)
+	if volumes < 2 {
+		t.Fatalf("expected kernel and eventbus to have volumes; found %d services with one", volumes)
 	}
 }

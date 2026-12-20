@@ -83,7 +83,7 @@ func TestGeneratedOutputSatisfiesConsumerProtos(t *testing.T) {
 	// just whichever ones happen to be non-nil.
 	want := []string{
 		"bootstrap0", "bootstrap1", "bootstrap2", "echo0",
-		"gateway0", "eventbus0", "oauth0", "opa0", "stratum-acme0", "redo0",
+		"gateway0", "eventbus0", "oauth0", "opa0", "stratum-acme0",
 		"tasks0", "operator",
 	}
 	got := map[string]bool{}

@@ -98,7 +98,6 @@ func loadServiceDepsFrom(data []byte) (*serviceDeps, error) {
 	// sys contracts a service hosts by its routing label.
 	//   e.g. "agentsensor.StratumQuery" → "stratum"
 	//        "agentsensor.AgentEventBusStateService" → "eventbus"
-	//        "redolog.Redo" → "redo" (sys/redo.proto, under sys/redolog)
 	grpcToPhysical := make(map[string]string)
 	walkNodes(&root, func(node *registryNode) {
 		if !strings.HasPrefix(node.FullPath, "vservices/") && !strings.HasPrefix(node.FullPath, "sys/") {

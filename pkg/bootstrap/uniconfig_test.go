@@ -58,7 +58,7 @@ func testVersion(secret string, n int) string {
 
 // pinnedProjects are the images the fixture's deployment renders, each pinned
 // by digest in its images.yaml.
-var pinnedProjects = []string{"kernel", "gateway", "eventbus", "oauth", "opa", "stratum", "redo", "llmproxy", "mailbox", "echo", "coop"}
+var pinnedProjects = []string{"kernel", "gateway", "eventbus", "oauth", "opa", "stratum", "llmproxy", "mailbox", "echo", "coop"}
 
 // uniConfigFixture is a config dir as a deployment commits it plus the secrets
 // its versions hold: the kmaker fixture's operator.yaml and crypto.yaml, every
@@ -247,6 +247,12 @@ func TestParseUniConfigRefusesUnknownFields(t *testing.T) {
 	}{
 		{"top level", func(d map[string]any) { d["servcies"] = map[string]any{} }, "servcies"},
 		{"operator", func(d map[string]any) { child(d, "operator")["fqdnn"] = "x" }, "operator.fqdnn"},
+		{"redo storage", func(d map[string]any) {
+			child(d, "operator")["redo_storage_class"] = "regional-pd"
+		}, "operator.redo_storage_class (retired)"},
+		{"redo memory", func(d map[string]any) {
+			child(d, "operator", "runtime_memory")["redo_limit_mib"] = 320
+		}, "operator.runtime_memory.redo_limit_mib (retired)"},
 		{"retired field", func(d map[string]any) { child(d, "operator", "topology")["kmaker_nodes"] = 1 }, "operator.topology.kmaker_nodes (retired)"},
 		{"nested service field", func(d map[string]any) {
 			child(d, "services")["gateway"] = "tcp_listener: {portt: 443}"
@@ -1524,7 +1530,6 @@ func TestRuntimeMemoryValidation(t *testing.T) {
 	}
 	for _, budget := range []map[string]any{
 		{"kernel_heap_mib": 1024}, {"eventbus_heap_mib": 2048}, {"stratum_heap_mib": 2048},
-		{"redo_limit_mib": 512},
 		{"kernel_heap_mib": 128, "java_initial_mib": 256},
 	} {
 		doc := editUniConfig(t, func(d map[string]any) { child(d, "operator")["runtime_memory"] = budget })

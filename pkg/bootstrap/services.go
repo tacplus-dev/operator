@@ -26,8 +26,6 @@ var kernelAuthenticatedServiceNames = map[string]bool{
 	"echo":      true,
 	"messaging": true,
 	"mailbox":   true,
-	// redo, deployed with stratum: one /system instance.
-	"redo": true,
 }
 
 // appServiceNames holds the application's own services, seeded from
@@ -77,21 +75,12 @@ var alwaysOnKernelAuthServices = []string{
 	"oauth",
 	"opa",
 	"operator",
-	"redo",
 	"stratum",
 }
-
-// redoServiceName is the redo service, deployed with stratum (helm's
-// enabledServices).
-const redoServiceName = "redo"
 
 // stratumServiceName is Stratum, deployed once per tenant
 // (helm.StratumTenants): stratum-<tenant>.
 const stratumServiceName = "stratum"
-
-// redoInstanceName names redo's one /system instance: its workload, its
-// service account and its values key.
-const redoInstanceName = redoServiceName
 
 // operatorServiceAccountName is the Kubernetes ServiceAccount the operator pod
 // runs as, from the operator's own chart (helm/templates/serviceaccount.yaml).

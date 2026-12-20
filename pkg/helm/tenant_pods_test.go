@@ -49,7 +49,7 @@ func isTenantNamespace(ns string) bool { return strings.HasPrefix(ns, "tac-prod-
 // A chassis advertises its os.Hostname() in its health unless its bootstrap
 // says otherwise, and kernel refuses a host that is not an IP address or an
 // FQDN: a Deployment's pod hostname (doppelganger-alpha0) is neither, and a
-// StatefulSet member's bare name (redo-0) resolves in no tenant namespace
+// StatefulSet member's bare name (kernel-0) resolves in no tenant namespace
 // (#61). Every pod's bootstrap names the cluster FQDN it is reached at
 // (BootstrapPods' advertise_host, tacplus#1061): a Deployment's per-replica
 // Service, a StatefulSet member's name under its headless Service. The chart
