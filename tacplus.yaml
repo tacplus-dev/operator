@@ -34,9 +34,6 @@ depends:
   # per-tenant seed_members #2 delivers). It used to arrive only through
   # letsencrypt's depends, retired here (#21).
   - stratum
-  # redo, the durability of every tenant's Stratum: its registry entry
-  # (a /system service since redo#19, #57) and its Config in the holder.
-  - redo
   # pkg/bootstrap tests exercise the app-service config path with llmproxy.
   - llmproxy
   # coop: its Config in the holder, whose pigeons_namespaces the operator

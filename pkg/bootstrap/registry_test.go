@@ -255,28 +255,25 @@ func TestTopicSubscriberGetsBroker(t *testing.T) {
 }
 
 // A service that is an S2S client of a sys contract gets the contract's host in
-// its deps: stratum calls redolog.Redo (tacplus's sys/redo.proto), which
-// tacplus emits under sys/redolog with host_label "redo", the /system service
-// that serves it (#57). Without it every tenant's Stratum is refused its
-// appends.
+// its deps. This simulated contract is hosted by gateway.
 func TestSysContractClientGetsItsHost(t *testing.T) {
 	sd, err := loadServiceDepsFrom([]byte(`{
   "name": "root",
   "children": [
-    {"name": "redolog", "full_path": "sys/redolog",
-     "services": [{"name": "Redo", "package": "redolog", "grpc_service": "redolog.Redo", "host_label": "redo"}]},
-    {"name": "redo", "full_path": "services/redo",
-     "services": [{"name": "RedoSite", "package": "redo", "grpc_service": "redo.RedoSite"}]},
+    {"name": "routing", "full_path": "sys/routing",
+     "services": [{"name": "Route", "package": "routing", "grpc_service": "routing.Route", "host_label": "gateway"}]},
+    {"name": "gateway", "full_path": "services/gateway",
+     "services": [{"name": "Gateway", "package": "gateway", "grpc_service": "gateway.Gateway"}]},
     {"name": "stratum", "full_path": "services/stratum",
      "services": [{"name": "Stratum", "package": "stratum", "grpc_service": "stratum.Stratum"}],
      "client_dependencies": [{"source_package": "stratum", "surface_kind": "s2s",
-       "target_package": "redolog", "target_service": "Redo"}]}
+       "target_package": "routing", "target_service": "Route"}]}
   ]
 }`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deps := sd.authorizedServicesFor("stratum"); !toSet(deps)["redo"] {
-		t.Errorf("stratum deps %v missing 'redo' (it calls redolog.Redo, which redo hosts)", deps)
+	if deps := sd.authorizedServicesFor("stratum"); !toSet(deps)["gateway"] {
+		t.Errorf("stratum deps %v missing 'gateway' (it calls routing.Route, which gateway hosts)", deps)
 	}
 }

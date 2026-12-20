@@ -153,6 +153,6 @@ func TestStratumIsReadyOnlyInAFinishedReign(t *testing.T) {
 		others++
 	}
 	if others < 3 {
-		t.Errorf("checked %d other workloads, want at least kernel, redo and widgeter0", others)
+		t.Errorf("checked %d other workloads, want at least kernel, gateway0 and widgeter0", others)
 	}
 }

@@ -45,7 +45,7 @@ func keptClaimsTestChart(t *testing.T, cfg *protoOperator.Config) *helmchart.Cha
 // whose writers had volumes, and their PersistentVolumeClaims stay, on
 // purpose. The operator deletes none of them and says so: one warning naming
 // the kept claims and the command that removes them. What the chart still
-// runs with a volume (kernel, redo, each tenant's Stratum members) is not
+// runs with a volume (kernel, each tenant's Stratum members) is not
 // named.
 func TestTheSharedStratumsClaimsAreKept(t *testing.T) {
 	ctx := context.Background()
@@ -61,8 +61,8 @@ func TestTheSharedStratumsClaimsAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rendering the chart: %v", err)
 	}
-	if rendered["stratum"] != nil || rendered["stratum-acme"] == nil || rendered["redo"] == nil {
-		t.Fatalf("guard: want stratum-acme and redo and no shared stratum, got %v", rendered)
+	if rendered["stratum"] != nil || rendered["stratum-acme"] == nil || rendered["redo"] != nil {
+		t.Fatalf("guard: want stratum-acme and no redo or shared stratum, got %v", rendered)
 	}
 	var claims []client.Object
 	for _, st := range rendered {
@@ -82,8 +82,8 @@ func TestTheSharedStratumsClaimsAreKept(t *testing.T) {
 			}
 		}
 	}
-	if len(claims) != 1+1+3 {
-		t.Fatalf("expected kernel's, redo's and stratum-acme's 3 members' claims, got %d", len(claims))
+	if len(claims) != 1+3 {
+		t.Fatalf("expected kernel's and stratum-acme's 3 members' claims, got %d", len(claims))
 	}
 	for i := range 3 {
 		claims = append(claims, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{

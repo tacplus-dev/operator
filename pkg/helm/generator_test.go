@@ -421,7 +421,6 @@ func TestBootstrapPodsAreTheChartsPods(t *testing.T) {
 	want := map[string]BootstrapPod{
 		"gateway1":         {Service: "gateway", Workload: "gateway", ConfigKey: "gateway1", AdvertiseHost: "gateway1.tac-prod.svc.cluster.local"},
 		"docmanager-beta0": {Service: "docmanager", Workload: "docmanager-beta", ConfigKey: "docmanager-beta0", AdvertiseHost: "docmanager-beta0.tac-prod-b1c2d3e4.svc.cluster.local"},
-		"redo0":            {Service: "redo", Workload: "redo", ConfigKey: "redo0", AdvertiseHost: "redo-0.redo.tac-prod.svc.cluster.local", InstanceID: "redo-0"},
 		"stratum-acme0":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme0", AdvertiseHost: "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-0"},
 		"stratum-acme1":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme1", AdvertiseHost: "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-1"},
 		"widgeter0":        {Service: "widgeter", Workload: "widgeter", ConfigKey: "widgeter0", AdvertiseHost: "widgeter0.tac-prod.svc.cluster.local"},
@@ -1024,7 +1023,7 @@ func TestMultiReplicaServicesAskToSpreadAcrossNodes(t *testing.T) {
 // the case that was missing fsGroup: the Deployment path called
 // pvcFsGroupLines and the StatefulSet path did not, so kernel and stratum (then
 // the shared one, with volumes) were the only two services that could not write
-// to their own disk. redo is the other StatefulSet with a volume now.
+// to their own disk.
 //
 // It failed silently for as long as it existed. Kernel's persistence layer logs
 // a WARN and returns -- "Failed to persist kernel disk snapshot to
@@ -1034,6 +1033,7 @@ func TestMultiReplicaServicesAskToSpreadAcrossNodes(t *testing.T) {
 func TestStatefulSetsCanWriteToTheirOwnVolume(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
+		Tenants:   []string{"acme"},
 		Topology: &protoOperator.Topology{
 			KernelNodes: 3,
 			OpaNodes:    1,
@@ -1042,7 +1042,7 @@ func TestStatefulSetsCanWriteToTheirOwnVolume(t *testing.T) {
 
 	for _, path := range []string{
 		"templates/kernel/statefulset.yaml",
-		"templates/redo/statefulset.yaml",
+		"templates/stratum-acme/statefulset.yaml",
 	} {
 		body := chartFile(t, charts, path)
 		if !strings.Contains(body, "volumeClaimTemplates") {

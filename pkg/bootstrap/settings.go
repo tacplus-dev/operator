@@ -298,7 +298,6 @@ func ValidateConfig(cfg *protoOperator.Config) error {
 		{"kernel_heap_mib", m.GetKernelHeapMib(), 1024, m.GetJavaInitialMib()},
 		{"eventbus_heap_mib", m.GetEventbusHeapMib(), 2048, m.GetJavaInitialMib()},
 		{"stratum_heap_mib", m.GetStratumHeapMib(), 2048, m.GetJavaInitialMib()},
-		{"redo_limit_mib", m.GetRedoLimitMib(), 512, 0},
 	} {
 		if b.size >= b.limit {
 			return fmt.Errorf("runtime_memory.%s must be below the container limit of %d MiB", b.field, b.limit)

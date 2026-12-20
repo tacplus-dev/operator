@@ -21,7 +21,6 @@ var podEnvSources = map[string]string{
 	"WEB_ROOT": "operator.web_root: the dev render's gateway serves the webapp from that host directory",
 
 	"JDK_JAVA_OPTIONS": "operator.runtime_memory: initial and maximum JVM heaps",
-	"GOMEMLIMIT":       "operator.runtime_memory: Go runtime soft limit",
 }
 
 // seaTrialsConfig is fleet-seatrials' deploy/bootstrap/operator.yaml in shape:
@@ -47,7 +46,7 @@ func seaTrialsConfig() *protoOperator.Config {
 func everythingConfig() *protoOperator.Config {
 	everything := deploymentConfig("prod")
 	everything.Dev = true
-	everything.RuntimeMemory = &protoOperator.RuntimeMemory{KernelHeapMib: 512, RedoLimitMib: 400}
+	everything.RuntimeMemory = &protoOperator.RuntimeMemory{KernelHeapMib: 512}
 	everything.WebRoot = "/src/web"
 	everything.OptionalServices = &protoOperator.OptionalServices{Oauth: true, Echo: true, Messaging: true, Mailbox: true}
 	everything.Topology.EchoNodes, everything.Topology.MessagingNodes, everything.Topology.MailboxNodes = 1, 1, 1
@@ -136,6 +135,6 @@ func TestRuntimeMemory(t *testing.T) {
 		}
 	}
 	check(nil)
-	cfg.RuntimeMemory = &protoOperator.RuntimeMemory{JavaInitialMib: 96, KernelHeapMib: 384, RedoLimitMib: 320}
-	check(map[string]string{"kernel": "JDK_JAVA_OPTIONS=-Xmx384m -Xms96m -XX:+UseContainerSupport", "redo": "GOMEMLIMIT=320MiB"})
+	cfg.RuntimeMemory = &protoOperator.RuntimeMemory{JavaInitialMib: 96, KernelHeapMib: 384}
+	check(map[string]string{"kernel": "JDK_JAVA_OPTIONS=-Xmx384m -Xms96m -XX:+UseContainerSupport"})
 }

@@ -81,7 +81,7 @@ func TestDeploymentConfigsUseFullServiceNames(t *testing.T) {
 	if len(dc.PodConfigs) == 0 {
 		t.Fatal("no pod config rendered")
 	}
-	for _, key := range []string{"gateway0", "eventbus0", "stratum-acme0", "redo0"} {
+	for _, key := range []string{"gateway0", "eventbus0", "stratum-acme0"} {
 		if _, ok := dc.PodConfigs[key]; !ok {
 			t.Errorf("guard: no %s config rendered", key)
 		}
@@ -303,7 +303,7 @@ func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
 			t.Errorf("%s bootstrap config lacks %q:\n%s", name, want, config)
 		}
 	}
-	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "redo", "widgeter", "stratum-acme"} {
+	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "widgeter", "stratum-acme"} {
 		if !seen[name] {
 			t.Errorf("no %s bootstrap config built (built: %v)", name, seen)
 		}

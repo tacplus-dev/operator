@@ -115,10 +115,8 @@ message Topology {
 
   // 12 held stratum_nodes (the writers of one shared Stratum cluster, with
   // volumes) and 22 held stratum_search_nodes (its volume-less search members).
-  // Stratum is per tenant and in memory now, its durability the redo service
-  // (tacplus-dev/roadmap decisions/stratum-per-tenant-2026-10-25.md, #2): no
-  // writers, no search members, no volumes. Each tenant's member count is
-  // stratum_members. An operator.yaml that still sets either is refused at load.
+  // Set each tenant's Stratum member count via stratum_members. Each member
+  // journals locally. The two old fields are refused at load.
   reserved 12, 22;
   reserved "stratum_nodes", "stratum_search_nodes";
 
@@ -449,8 +447,7 @@ message Config {
   map<string, string> image_digests = 25 [(spec.assert_max_size) = 256];
 
   // 26 held stratum_disk_persistence, the disk_persistence of the old shared
-  // Stratum's writers. Stratum keeps nothing on disk now: each tenant's is in
-  // memory and the redo service is its durability (#2). An operator.yaml that
+  // Stratum's writers. Each member now journals locally. An operator.yaml that
   // still sets it is refused at load.
   reserved 26;
   reserved "stratum_disk_persistence";
@@ -478,14 +475,9 @@ message Config {
   // Config.tenants so kernel keeps it as the tenant's id.
   map<string, string> tenant_ids = 28 [(spec.assert_max_size) = 64];
 
-  // redo_storage_class names the StorageClass of the redo service's volume
-  // (redo-restore, in the reserved restore tenant's namespace): a regional
-  // class, which replicates the disk synchronously across two zones, so a
-  // local ack survives the loss of a zone (redo.Config.data_dir). A
-  // StorageClass is cluster-scoped, so the cluster pipeline provides it and
-  // the chart only names it (#3). Unset: the cluster's default class, which is
-  // zonal; fine for a dev cluster, not for one whose durability counts.
-  string redo_storage_class = 29 [(spec.assert_max_size) = 253];
+  // Standalone Redo was retired with Stratum's local journal.
+  reserved 29;
+  reserved "redo_storage_class";
 
   // local_images selects locally built images, <value>/schematic/<service>:local,
   // in place of the released ghcr.io/tacplus-dev/<service>:<tag>, and pulls
@@ -537,7 +529,9 @@ message RuntimeMemory {
   uint32 kernel_heap_mib = 2;
   uint32 eventbus_heap_mib = 3;
   uint32 stratum_heap_mib = 4;
-  uint32 redo_limit_mib = 5;
+  // 5 held redo_limit_mib, removed with standalone Redo (#98).
+  reserved 5;
+  reserved "redo_limit_mib";
   // 6 held blobstore_limit_mib, removed with blobstore (tacplus-dev/operator#105).
   reserved 6;
   reserved "blobstore_limit_mib";

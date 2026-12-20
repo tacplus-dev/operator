@@ -54,8 +54,8 @@ func TestPodConfigChangesOnlyThePodsOwnFields(t *testing.T) {
 		bySvc[pod.Service] = fields
 	}
 
-	base := []byte("endpoints:\n- host: kernel-0.kernel.tac-prod.svc.cluster.local\n  port: 5000\nlogger:\n  level: info\nk8s_token_file: /var/run/x\nmax: 10\nflag: true\nport_like: \"8443\"\n")
-	got, err := podConfig(base, helm.BootstrapPod{Service: "redo", AdvertiseHost: "redo-0.redo.tac-prod.svc.cluster.local", InstanceID: "redo-0"})
+	base := []byte("listen_address: {}\nendpoints:\n- host: kernel-0.kernel.tac-prod.svc.cluster.local\n  port: 5000\nlogger:\n  level: info\nk8s_token_file: /var/run/x\nmax: 10\nflag: true\nport_like: \"8443\"\n")
+	got, err := podConfig(base, helm.BootstrapPod{Service: "stratum", AdvertiseHost: "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +63,9 @@ func TestPodConfigChangesOnlyThePodsOwnFields(t *testing.T) {
 	if err := yaml.Unmarshal(base, &want); err != nil {
 		t.Fatal(err)
 	}
-	want["advertise_host"] = "redo-0.redo.tac-prod.svc.cluster.local"
-	want["instance_id"] = "redo-0"
+	want["advertise_host"] = "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local"
+	want["listen_address"] = map[string]any{"host": want["advertise_host"]}
+	want["instance_id"] = "stratum-acme-0"
 	if err := yaml.Unmarshal(got, &have); err != nil {
 		t.Fatal(err)
 	}

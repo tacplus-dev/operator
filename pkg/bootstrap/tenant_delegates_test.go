@@ -120,8 +120,7 @@ func TestDeployedServiceInstancesExpandsOnlyTenantOwnedServices(t *testing.T) {
 		}
 	}
 
-	// Every other deployed service is unchanged: one instance, no tenant, redo
-	// too (TestEnsureServiceDelegatesGivesRedoTheSystemDelegate); stratum is one
+	// Every other deployed service is unchanged: one instance, no tenant. Stratum is one
 	// per tenant (TestEnsureServiceDelegatesGivesEachTenantItsStratum).
 	for svc, insts := range byService {
 		if svc == "docmanager" || svc == stratumServiceName {
@@ -185,8 +184,7 @@ func TestEnsureServiceDelegatesOnePerTenantForTenantOwnedService(t *testing.T) {
 
 // TestEnsureServiceDelegatesLeavesSharedServicesAlone is criterion 3: a service
 // registry.json does NOT mark tenant_owned keeps exactly the single shared
-// delegate it gets today, even in a cluster that lists tenants, redo among
-// them. Stratum is the platform's tenant instance
+// delegate it gets today, even in a cluster that lists tenants. Stratum is the platform's tenant instance
 // (TestEnsureServiceDelegatesGivesEachTenantItsStratum).
 func TestEnsureServiceDelegatesLeavesSharedServicesAlone(t *testing.T) {
 	withRegistry(t, registryMarking([]string{"docmanager"}, []string{"tasks"}))
