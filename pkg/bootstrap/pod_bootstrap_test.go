@@ -338,7 +338,7 @@ func TestEveryPodMountsABootstrapAdvertisingItsClusterFQDN(t *testing.T) {
 		}
 	}
 	for _, pod := range []string{"kernel-0", "gateway0", "gateway1", "eventbus0", "eventbus1", "opa0", "oauth0", "echo0", "messaging0", "mailbox0",
-		"redo-0", "stratum-acme-0", "stratum-acme-1", "stratum-acme-2", "stratum-beta-2", "stratum-people-2",
+		"redo-0", "stratum-acme-0", "stratum-acme-1", "stratum-acme-2", "stratum-beta-2",
 		"widgeter0", "tenantecho-acme0", "tenantecho-beta0"} {
 		if !seen[pod] {
 			t.Errorf("guard: no pod %s rendered; have %v", pod, seen)

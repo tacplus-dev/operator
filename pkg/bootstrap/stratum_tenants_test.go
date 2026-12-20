@@ -103,13 +103,13 @@ func bootstrapTenants(t *testing.T, dc *DeployConfigs) map[string]*protoKernel.B
 
 // Each tenant's Stratum gets its bootstrap under its own instance,
 // stratum-<tenant>, one per member as kernel's are (stratum-<tenant>0, ...):
-// every listed tenant but restore, and people. There is no shared stratum, and
+// every listed tenant but restore. There is no shared stratum, and
 // no search members.
 func TestEveryTenantsStratumGetsItsBootstrap(t *testing.T) {
 	cfg := stratumTestConfig(t)
 	cfg.Tenants = append(cfg.Tenants, "restore")
 	configs := stratumConfigs(t, t.TempDir(), cfg)
-	for _, key := range []string{"stratum-acme0", "stratum-beta0", "stratum-people0"} {
+	for _, key := range []string{"stratum-acme0", "stratum-beta0"} {
 		if configs[key] == "" {
 			t.Errorf("no %s bootstrap", key)
 		}
@@ -130,7 +130,7 @@ func TestEveryTenantsStratumGetsItsBootstrap(t *testing.T) {
 // (disk_persistence) is left.
 func TestStratumBootstrapCarriesMemberPort(t *testing.T) {
 	configs := stratumConfigs(t, t.TempDir(), stratumTestConfig(t))
-	for _, key := range []string{"stratum-acme0", "stratum-beta0", "stratum-people0"} {
+	for _, key := range []string{"stratum-acme0", "stratum-beta0"} {
 		var fields map[string]any
 		if err := yaml.Unmarshal([]byte(configs[key]), &fields); err != nil {
 			t.Fatal(err)
@@ -160,12 +160,9 @@ func TestStratumBootstrapAdvertisesItsMember(t *testing.T) {
 	cfg.Topology.StratumMembers = 3
 	configs := configValuesIn(t, writeDeploymentFixture(t, cfg))
 	for key, host := range map[string]string{
-		"stratum-acme0":   "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
-		"stratum-acme1":   "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
-		"stratum-acme2":   "stratum-acme-2.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
-		"stratum-people0": "stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local",
-		"stratum-people1": "stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local",
-		"stratum-people2": "stratum-people-2.stratum-people.tac-prod-00000001.svc.cluster.local",
+		"stratum-acme0": "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
+		"stratum-acme1": "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
+		"stratum-acme2": "stratum-acme-2.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local",
 	} {
 		var fields map[string]any
 		if err := yaml.Unmarshal([]byte(configs[key]), &fields); err != nil {
@@ -229,8 +226,7 @@ func TestEventbusBootstrapAdvertisesItsReplica(t *testing.T) {
 // are state the operator derives, delivered through kernel's bootstrap
 // tenants, which kernel writes into the tenant's TenantConfig.stratum at every
 // boot. In a deployment every member is named in full, in its tenant's
-// namespace; people is listed for its seeds alone (no tid: kernel has its
-// record), and restore, which has no Stratum, not at all.
+// namespace; restore, which has no Stratum, is not listed at all.
 func TestBootstrapTenantsCarryEachTenantsStratumSeeds(t *testing.T) {
 	cfg := deploymentFixtureConfig()
 	cfg.Tenants = []string{"acme", "beta", "restore"}
@@ -254,11 +250,6 @@ func TestBootstrapTenantsCarryEachTenantsStratumSeeds(t *testing.T) {
 			"stratum-beta-0.stratum-beta.tac-prod-b1c2d3e4.svc.cluster.local:5001",
 			"stratum-beta-1.stratum-beta.tac-prod-b1c2d3e4.svc.cluster.local:5001",
 			"stratum-beta-2.stratum-beta.tac-prod-b1c2d3e4.svc.cluster.local:5001",
-		}},
-		"people": {"", []string{
-			"stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
-			"stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
-			"stratum-people-2.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
 		}},
 	}
 	if len(got) != len(want) {
@@ -293,7 +284,7 @@ func TestBootstrapTenantsCarryStratumSeedsInTheOneNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bootstrapTenants(t, dc)
-	for _, name := range []string{"acme", "beta", "people"} {
+	for _, name := range []string{"acme", "beta"} {
 		bt, ok := got[name]
 		if !ok {
 			t.Errorf("no bootstrap tenant %q", name)

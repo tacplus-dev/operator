@@ -13,8 +13,7 @@ import (
 // decisions/s2s-never-crosses-tenants-2026-10-31.md, addendum: "It leaves the
 // restore tenant"): one instance, redo, whose kernel delegate is the /system
 // one (no tenant_namespace) and matches the service account redo in the
-// platform namespace. It is deployed with Stratum, whose durability it is:
-// always, as the people tenant always has a Stratum.
+// platform namespace. It was Stratum's durability, and is deployed always.
 func TestEnsureServiceDelegatesGivesRedoTheSystemDelegate(t *testing.T) {
 	withRegistry(t, registryMarking([]string{"docmanager"}, []string{"redo"}))
 	dir := t.TempDir()
@@ -46,7 +45,7 @@ func TestEnsureServiceDelegatesGivesRedoTheSystemDelegate(t *testing.T) {
 	}
 }
 
-// No tenant's Stratum, people's included, is admitted to call redo any more:
+// No tenant's Stratum is admitted to call redo any more:
 // Stratum journals to its members' own claims and declares no S2S client of
 // redolog.Redo (stratum#87), so the embedded registry gives its delegate no
 // redo. Nothing renders redo for Stratum.
@@ -76,7 +75,7 @@ func TestNoStratumDelegateIsAuthorizedForRedo(t *testing.T) {
 			t.Errorf("stratum delegate %s authorized_services %v: redo, which Stratum no longer calls", d.TenantNamespace, d.AuthorizedServices)
 		}
 	}
-	for _, ns := range []string{"/tenants/acme", "/tenants/beta", "/tenants/people"} {
+	for _, ns := range []string{"/tenants/acme", "/tenants/beta"} {
 		if !seen[ns] {
 			t.Errorf("no stratum delegate for %s: %v", ns, seen)
 		}

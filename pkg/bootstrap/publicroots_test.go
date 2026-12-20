@@ -288,7 +288,7 @@ func TestEveryServiceBootstrapCarriesThePublicRoots(t *testing.T) {
 	for name, data := range dc.PodConfigs {
 		bootstraps[name] = data
 	}
-	for _, name := range []string{"echo0", "gateway0", "eventbus0", "oauth0", "opa0", "stratum-people0", "redo0", "tasks0", "operator"} {
+	for _, name := range []string{"echo0", "gateway0", "eventbus0", "oauth0", "opa0", "stratum-acme0", "redo0", "tasks0", "operator"} {
 		if bootstraps[name] == nil {
 			t.Fatalf("no bootstrap file for %s", name)
 		}

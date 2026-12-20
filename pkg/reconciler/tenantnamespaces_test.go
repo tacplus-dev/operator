@@ -129,7 +129,7 @@ func listTenantNamespaces(t *testing.T, cl client.Client) map[string]dpv1.Tenant
 var readyTrue = &metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", Message: "namespace in place"}
 
 // TestSyncTenantNamespacesCreates: every tenant that gets a tenant namespace,
-// the reserved people and restore included, gets a TenantNamespace named by
+// the reserved restore included, gets a TenantNamespace named by
 // its tid in the platform namespace, labelled as the operator's and annotated
 // with the tenant's name.
 func TestSyncTenantNamespacesCreates(t *testing.T) {
@@ -142,7 +142,7 @@ func TestSyncTenantNamespacesCreates(t *testing.T) {
 	}
 
 	got := listTenantNamespaces(t, cl)
-	for tenant, tid := range map[string]string{"acme": "a1b2c3d4", "people": "00000001", "restore": "00000002"} {
+	for tenant, tid := range map[string]string{"acme": "a1b2c3d4", "restore": "00000002"} {
 		tn, ok := got[tid]
 		if !ok {
 			t.Errorf("no TenantNamespace %s for tenant %s", tid, tenant)
@@ -158,8 +158,8 @@ func TestSyncTenantNamespacesCreates(t *testing.T) {
 			t.Errorf("TenantNamespace %s: annotations = %v, want tacplus.dev/tenant %s", tid, tn.Annotations, tenant)
 		}
 	}
-	if len(got) != 3 {
-		t.Errorf("TenantNamespaces = %v, want exactly the 3 tenants'", got)
+	if len(got) != 2 {
+		t.Errorf("TenantNamespaces = %v, want exactly the 2 tenants'", got)
 	}
 }
 
@@ -170,7 +170,7 @@ func TestSyncTenantNamespacesKeepsExisting(t *testing.T) {
 	existing.Annotations["kept"] = "yes"
 	var created []string
 	cl := tenantNamespaceTestClient(t, readyTrue, &created, existing,
-		existingTenantNamespace("people", "00000001"), existingTenantNamespace("restore", "00000002"))
+		existingTenantNamespace("restore", "00000002"))
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 
 	if _, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), true); err != nil {
@@ -204,8 +204,31 @@ func TestSyncTenantNamespacesDeletesRemovedTenants(t *testing.T) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	if want := []string{"00000001", "00000002", "a1b2c3d4"}; !slices.Equal(names, want) {
+	if want := []string{"00000002", "a1b2c3d4"}; !slices.Equal(names, want) {
 		t.Errorf("TenantNamespaces = %v, want %v", names, want)
+	}
+}
+
+// TestSyncTenantNamespacesRefusesTheRetiredPeopleTenant: a cluster a kernel
+// before 3.0 ran on still holds the built-in people tenant's TenantNamespace
+// (tid 00000001). No tenant names it in 3.0, so pruning would delete every
+// person's data; there is no in-place upgrade, so the pass is refused, loudly
+// and before anything is created or deleted, even when it may prune.
+func TestSyncTenantNamespacesRefusesTheRetiredPeopleTenant(t *testing.T) {
+	for _, prune := range []bool{true, false} {
+		var created []string
+		cl := tenantNamespaceTestClient(t, readyTrue, &created,
+			existingTenantNamespace("people", "00000001"), existingTenantNamespace("gone", "z9y8x7w6"))
+		r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
+
+		_, err := r.syncTenantNamespaces(context.Background(), tenantNamespaceTestConfig(), prune)
+		if err == nil || !strings.Contains(err.Error(), "tac-prod/00000001") || !strings.Contains(err.Error(), "deploy 3.0 fresh") {
+			t.Fatalf("prune=%v: syncTenantNamespaces = %v, want the retired people tenant refused", prune, err)
+		}
+		got := listTenantNamespaces(t, cl)
+		if _, ok := got["00000001"]; !ok || len(got) != 2 || len(created) != 0 {
+			t.Errorf("prune=%v: TenantNamespaces = %v, created %v; want both kept and none created", prune, got, created)
+		}
 	}
 }
 
@@ -228,8 +251,8 @@ func TestSyncTenantNamespacesKeepsUnreadTenants(t *testing.T) {
 	if _, ok := got["g1h2i3j4"]; !ok {
 		t.Error("TenantNamespace g1h2i3j4 deleted before kernel's records were read")
 	}
-	if len(got) != 4 {
-		t.Errorf("%d TenantNamespaces, want the 3 tenants' and the kept one", len(got))
+	if len(got) != 3 {
+		t.Errorf("%d TenantNamespaces, want the 2 tenants' and the kept one", len(got))
 	}
 }
 
@@ -415,8 +438,8 @@ func TestReconcileInDeploymentModeListsNoNodes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "applying charts") {
 		t.Fatalf("reconcile = %v, want it to fail only at the helm apply", err)
 	}
-	if got := len(listTenantNamespaces(t, cl)); got != 3 {
-		t.Errorf("%d TenantNamespaces before the helm apply, want 3", got)
+	if got := len(listTenantNamespaces(t, cl)); got != 2 {
+		t.Errorf("%d TenantNamespaces before the helm apply, want 2", got)
 	}
 }
 

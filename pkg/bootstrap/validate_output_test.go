@@ -19,6 +19,8 @@ func generatedOutputFixture(t *testing.T) string {
 	dir := t.TempDir()
 	cfg := &protoOperator.Config{
 		Namespace:    "schematic",
+		Tenants:      []string{"acme"},
+		TenantIds:    map[string]string{"acme": "a1b2c3d4"},
 		Fqdn:         "console.example.com",
 		SpiffePrefix: "local.dev",
 		OptionalServices: &protoOperator.OptionalServices{
@@ -81,7 +83,7 @@ func TestGeneratedOutputSatisfiesConsumerProtos(t *testing.T) {
 	// just whichever ones happen to be non-nil.
 	want := []string{
 		"bootstrap0", "bootstrap1", "bootstrap2", "echo0",
-		"gateway0", "eventbus0", "oauth0", "opa0", "stratum-people0", "redo0",
+		"gateway0", "eventbus0", "oauth0", "opa0", "stratum-acme0", "redo0",
 		"tasks0", "operator",
 	}
 	got := map[string]bool{}

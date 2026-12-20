@@ -75,6 +75,7 @@ func TestGenerateKernelProjectedTokens(t *testing.T) {
 func TestGeneratedServiceWorkloadsUseProjectedKernelToken(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
+		Tenants:   []string{"acme"},
 		Topology: &protoOperator.Topology{
 			EventbusNodes: 1,
 			GatewayNodes:  1,
@@ -92,7 +93,7 @@ func TestGeneratedServiceWorkloadsUseProjectedKernelToken(t *testing.T) {
 		"eventbus",
 		"gateway",
 		"opa",
-		"stratum-people",
+		"stratum-acme",
 		"oauth",
 		"echo",
 	}
@@ -339,12 +340,13 @@ func TestEventbusReadsOneConfigPerReplica(t *testing.T) {
 // TestEveryWorkloadReadsOneConfigPerReplica pins eventbus's per-replica
 // config for every Deployment and StatefulSet: each pod's bootstrap names the
 // host it advertises (tacplus#1061; BootstrapPods), so gateway1 reads
-// gateway1's and stratum-people-1 stratum-people1's, never a config shared
+// gateway1's and stratum-acme-1 stratum-acme1's, never a config shared
 // under the service name. The checksum hashes the same key, or a changed host would not
 // roll the pod.
 func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
+		Tenants:   []string{"acme"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:    1,
 			GatewayNodes:   2,
@@ -379,21 +381,21 @@ func TestEveryWorkloadReadsOneConfigPerReplica(t *testing.T) {
 			t.Errorf("values.yaml has no %s config placeholder\n--- values.yaml ---\n%s", key, values)
 		}
 	}
-	ss := chartFile(t, charts, "templates/stratum-people/statefulset.yaml")
+	ss := chartFile(t, charts, "templates/stratum-acme/statefulset.yaml")
 	for i := range 3 {
-		cm := chartFile(t, charts, fmt.Sprintf("templates/stratum-people/configmap-%d.yaml", i))
-		if !strings.Contains(cm, fmt.Sprintf(`index .Values "stratum-people%d" "config"`, i)) {
-			t.Errorf("stratum-people configmap-%d must reference the stratum-people%d config value\n--- configmap ---\n%s", i, i, cm)
+		cm := chartFile(t, charts, fmt.Sprintf("templates/stratum-acme/configmap-%d.yaml", i))
+		if !strings.Contains(cm, fmt.Sprintf(`index .Values "stratum-acme%d" "config"`, i)) {
+			t.Errorf("stratum-acme configmap-%d must reference the stratum-acme%d config value\n--- configmap ---\n%s", i, i, cm)
 		}
-		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "stratum-people%d" "config" | sha256sum | quote }}`, i, i)) {
-			t.Errorf("stratum-people statefulset checksum/config-%d must hash stratum-people%d's config\n--- statefulset ---\n%s", i, i, ss)
+		if !strings.Contains(ss, fmt.Sprintf(`checksum/config-%d: {{ index .Values "stratum-acme%d" "config" | sha256sum | quote }}`, i, i)) {
+			t.Errorf("stratum-acme statefulset checksum/config-%d must hash stratum-acme%d's config\n--- statefulset ---\n%s", i, i, ss)
 		}
 	}
 	var vals map[string]map[string]any
 	if err := k8syaml.Unmarshal([]byte(values), &vals); err != nil {
 		t.Fatal(err)
 	}
-	for _, svc := range []string{"kernel", "gateway", "opa", "stratum-people"} {
+	for _, svc := range []string{"kernel", "gateway", "opa", "stratum-acme"} {
 		if _, ok := vals[svc]["config"]; ok {
 			t.Errorf("values.yaml carries a %s config shared under the service name\n--- values.yaml ---\n%s", svc, values)
 		}
@@ -422,7 +424,6 @@ func TestBootstrapPodsAreTheChartsPods(t *testing.T) {
 		"redo0":            {Service: "redo", Workload: "redo", ConfigKey: "redo0", AdvertiseHost: "redo-0.redo.tac-prod.svc.cluster.local", InstanceID: "redo-0"},
 		"stratum-acme0":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme0", AdvertiseHost: "stratum-acme-0.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-0"},
 		"stratum-acme1":    {Service: "stratum", Workload: "stratum-acme", ConfigKey: "stratum-acme1", AdvertiseHost: "stratum-acme-1.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local", InstanceID: "stratum-acme-1"},
-		"stratum-people0":  {Service: "stratum", Workload: "stratum-people", ConfigKey: "stratum-people0", AdvertiseHost: "stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local", InstanceID: "stratum-people-0"},
 		"widgeter0":        {Service: "widgeter", Workload: "widgeter", ConfigKey: "widgeter0", AdvertiseHost: "widgeter0.tac-prod.svc.cluster.local"},
 		"eventbus0":        {Service: "eventbus", Workload: "eventbus", ConfigKey: "eventbus0", AdvertiseHost: "eventbus0.tac-prod.svc.cluster.local"},
 		"docmanager-acme0": {Service: "docmanager", Workload: "docmanager-acme", ConfigKey: "docmanager-acme0", AdvertiseHost: "docmanager-acme0.tac-prod-a1b2c3d4.svc.cluster.local"},
@@ -522,7 +523,7 @@ func stratumDeploymentConfig() *protoOperator.Config {
 }
 
 // Stratum is per tenant (#2): one StatefulSet, stratum-<tenant>, for every
-// listed tenant but restore and for people, in the tenant's own namespace,
+// listed tenant but restore, in the tenant's own namespace,
 // running as its own service account there. Nothing of the shared cluster is
 // left: no stratum in the platform namespace, no search members, no env seeds
 // or roles, no working-set port. Its 3 members each journal to their own claim
@@ -533,9 +534,8 @@ func TestEachTenantGetsItsOwnStratum(t *testing.T) {
 	charts := generateTestChart(t, stratumDeploymentConfig())
 
 	for tenant, ns := range map[string]string{
-		"acme":   "tac-prod-a1b2c3d4",
-		"beta":   "tac-prod-b1c2d3e4",
-		"people": "tac-prod-00000001",
+		"acme": "tac-prod-a1b2c3d4",
+		"beta": "tac-prod-b1c2d3e4",
 	} {
 		name := "stratum-" + tenant
 		ss := chartFile(t, charts, "templates/"+name+"/statefulset.yaml")
@@ -589,7 +589,7 @@ func TestEachTenantsStratumInTheOneNamespace(t *testing.T) {
 		Tenants:   []string{"acme"},
 		Topology:  &protoOperator.Topology{KernelNodes: 1},
 	})
-	for _, name := range []string{"stratum-acme", "stratum-people"} {
+	for _, name := range []string{"stratum-acme"} {
 		ss := chartFile(t, charts, "templates/"+name+"/statefulset.yaml")
 		if !strings.Contains(ss, "name: "+name+"\n  namespace: {{ .Values.global.namespace }}\n") {
 			t.Errorf("%s not in the chart's namespace\n--- statefulset ---\n%s", name, ss)
@@ -603,7 +603,7 @@ func TestStratumMembersSetsEveryTenantsMemberCount(t *testing.T) {
 	cfg := stratumDeploymentConfig()
 	cfg.Topology.StratumMembers = 3
 	charts := generateTestChart(t, cfg)
-	for _, name := range []string{"stratum-acme", "stratum-beta", "stratum-people"} {
+	for _, name := range []string{"stratum-acme", "stratum-beta"} {
 		ss := chartFile(t, charts, "templates/"+name+"/statefulset.yaml")
 		if !strings.Contains(ss, "replicas: 3\n") {
 			t.Errorf("%s replicas != 3\n--- statefulset ---\n%s", name, ss)
@@ -652,12 +652,6 @@ func TestStratumSeedMembers(t *testing.T) {
 			"stratum-acme-2.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
 			"stratum-acme-3.stratum-acme.tac-prod-a1b2c3d4.svc.cluster.local:5001",
 		},
-		"people": {
-			"stratum-people-0.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
-			"stratum-people-1.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
-			"stratum-people-2.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
-			"stratum-people-3.stratum-people.tac-prod-00000001.svc.cluster.local:5001",
-		},
 	} {
 		if got := StratumSeedMembers(cfg, tenant); !reflect.DeepEqual(got, want) {
 			t.Errorf("StratumSeedMembers(%s) = %v, want %v", tenant, got, want)
@@ -671,7 +665,7 @@ func TestStratumSeedMembers(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("one namespace: StratumSeedMembers(acme) = %v, want %v", got, want)
 	}
-	if got, want := StratumTenants(cfg), []string{"acme", "beta", "people"}; !reflect.DeepEqual(got, want) {
+	if got, want := StratumTenants(cfg), []string{"acme", "beta"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("StratumTenants = %v, want %v", got, want)
 	}
 }
@@ -1086,6 +1080,7 @@ func TestKernelStatefulSetStartsPodsOneAtATime(t *testing.T) {
 func TestKernelMountsTheConfigOverrideWithoutOwningIt(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
+		Tenants:   []string{"acme"},
 		Topology:  &protoOperator.Topology{KernelNodes: 3},
 	})
 
@@ -1108,7 +1103,7 @@ func TestKernelMountsTheConfigOverrideWithoutOwningIt(t *testing.T) {
 			t.Errorf("%s renders ConfigMap kernel-config-override; the chart must only reference it", name)
 		}
 	}
-	if strings.Contains(chartFile(t, charts, "templates/stratum-people/statefulset.yaml"), "config-override") {
+	if strings.Contains(chartFile(t, charts, "templates/stratum-acme/statefulset.yaml"), "config-override") {
 		t.Error("only kernel reads the override; stratum must not mount it")
 	}
 }
@@ -1691,6 +1686,7 @@ func probeFieldSeconds(t *testing.T, helper, field string) int {
 func TestLivenessDoesNotDependOnDependencies(t *testing.T) {
 	charts := generateTestChart(t, &protoOperator.Config{
 		Namespace: "schematic",
+		Tenants:   []string{"acme"},
 		Topology: &protoOperator.Topology{
 			KernelNodes:   1,
 			EventbusNodes: 1,
@@ -1714,7 +1710,7 @@ func TestLivenessDoesNotDependOnDependencies(t *testing.T) {
 
 	for _, tc := range []struct{ path, liveness string }{
 		{"templates/widgeter/deployment.yaml", "schematic.livenessProbe"},
-		{"templates/stratum-people/statefulset.yaml", "schematic.livenessProbe"},
+		{"templates/stratum-acme/statefulset.yaml", "schematic.livenessProbe"},
 		{"templates/kernel/statefulset.yaml", "schematic.livenessProbe"},
 		{"templates/eventbus/deployment.yaml", "schematic.grpcProbeEventbus"},
 	} {

@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
@@ -352,7 +355,7 @@ topology:
 }
 
 // Stratum is per tenant (#2): one delegate per tenant that has a Stratum,
-// every listed tenant but restore, and people, each with its tenant's
+// every listed tenant but restore, each with its tenant's
 // namespace and the stratum-<tenant> service account its StatefulSet runs as.
 // No shared /system delegate: stratum only runs as a tenant's
 // (spiffe://<td>/tenants/<tid>/services/stratum).
@@ -381,9 +384,8 @@ func TestEnsureServiceDelegatesGivesEachTenantItsStratum(t *testing.T) {
 		}
 	}
 	want := map[string][2]string{
-		"/tenants/acme":   {"tac-prod-a1b2c3d4", "stratum-acme"},
-		"/tenants/beta":   {"tac-prod-b1c2d3e4", "stratum-beta"},
-		"/tenants/people": {"tac-prod-00000001", "stratum-people"},
+		"/tenants/acme": {"tac-prod-a1b2c3d4", "stratum-acme"},
+		"/tenants/beta": {"tac-prod-b1c2d3e4", "stratum-beta"},
 	}
 	if len(stratum) != len(want) {
 		t.Fatalf("stratum delegates = %v, want one each for %v", stratum, want)
@@ -413,8 +415,8 @@ func TestBootstrapRequiresPinnedTenants(t *testing.T) {
 	if seed.GetTid() != "acme0001" {
 		t.Error("existing blank seed did not take the configured tenant ID")
 	}
-	if len(k.Tenants) != 2 || k.Tenants[1].GetName() != "people" || k.Tenants[1].GetTid() != "" {
-		t.Error("people should keep its fixed ID")
+	if len(k.Tenants) != 1 {
+		t.Errorf("bootstrap tenants = %v, want acme alone", k.Tenants)
 	}
 	if err := addBootstrapTenants(&protoKernel.Config{Tenants: []*protoKernel.BootstrapTenant{seed, seed}}, cfg); err == nil {
 		t.Error("accepted duplicate seed")
@@ -445,12 +447,63 @@ func TestBootstrapDelegateDoesNotFollowAReplacementSeed(t *testing.T) {
 
 func TestBootstrapDelegateApiTenantNeedsNoSeed(t *testing.T) {
 	d := &protoKernel.Delegate{Name: "stratum", TenantNamespace: "/tenants/acme", Tid: "acme0001"}
-	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d, {Name: "gateway"}, {Name: "stratum", TenantNamespace: "/tenants/people"}}}
+	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{d, {Name: "gateway"}}}
 	if err := addBootstrapTenants(k, &protoOperator.Config{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(k.Tenants) != 1 || k.Tenants[0].Name != "people" {
+	if len(k.Tenants) != 0 {
 		t.Fatal("delegate created a seed")
+	}
+}
+
+// An older kernel.yaml carries the stratum delegate of the built-in people
+// tenant, tid-less because people's tid was fixed. 3.0 has no such tenant and
+// no in-place upgrade: deploy refuses that kernel.yaml, naming the retired
+// tenant and the fresh deploy, rather than issuing or silently dropping its
+// delegate. A personal identity tenant a 3.0 fleet declares as people has a
+// tid, and its delegates carry it.
+func TestOlderKernelYAMLWithTheBuiltInPeopleDelegateIsRefused(t *testing.T) {
+	stale := &protoKernel.Delegate{Name: "stratum", TenantNamespace: "/tenants/people"}
+	k := &protoKernel.Config{Delegates: []*protoKernel.Delegate{{Name: "gateway"}, stale}}
+	err := addBootstrapTenants(k, deploymentFixtureConfig())
+	if err == nil || !strings.Contains(err.Error(), "tid 00000001") || !strings.Contains(err.Error(), "deploy 3.0 fresh") {
+		t.Fatalf("addBootstrapTenants with the built-in people delegate = %v", err)
+	}
+	k = &protoKernel.Config{Delegates: []*protoKernel.Delegate{{Name: "stratum", TenantNamespace: "/tenants/people", Tid: "00000001"}}}
+	if err := addBootstrapTenants(k, deploymentFixtureConfig()); err == nil || !strings.Contains(err.Error(), "deploy 3.0 fresh") {
+		t.Errorf("delegate with the retired tid: %v", err)
+	}
+
+	// Through deploy, from the kernel.yaml on disk.
+	cfg := deploymentFixtureConfig()
+	dir := writeDeploymentFixture(t, cfg)
+	kernelPath := filepath.Join(dir, "services", "kernel.yaml")
+	src, err := LoadKernelSourceConfig(kernelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Delegates = append(src.Delegates, SourceDelegate{Name: "stratum", TenantNamespace: "/tenants/people", AuthorizedServices: []string{"stratum"}})
+	data, err := yaml.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kernelPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildDeployConfigs(dir); err == nil || !strings.Contains(err.Error(), "/tenants/people") || !strings.Contains(err.Error(), "deploy 3.0 fresh") {
+		t.Fatalf("BuildDeployConfigs with an older kernel.yaml = %v", err)
+	}
+
+	// A declared people tenant's delegate carries its own tid.
+	declared := personalFixtureConfig()
+	k = &protoKernel.Config{Delegates: []*protoKernel.Delegate{{Name: "stratum", TenantNamespace: "/tenants/people", Tid: "peop0001"}}}
+	if err := addBootstrapTenants(k, declared); err != nil {
+		t.Fatalf("a declared people tenant's delegate was refused: %v", err)
+	}
+	// One that lacks the tid is refused as any tid-less delegate, not taken for the retired tenant's.
+	k = &protoKernel.Config{Delegates: []*protoKernel.Delegate{{Name: "stratum", TenantNamespace: "/tenants/people"}}}
+	if err := addBootstrapTenants(k, declared); err == nil || strings.Contains(err.Error(), "deploy 3.0 fresh") || !strings.Contains(err.Error(), `tid "": must be exactly 8`) {
+		t.Fatalf("a declared people tenant's tid-less delegate: %v, want the ordinary tid refusal", err)
 	}
 }
 

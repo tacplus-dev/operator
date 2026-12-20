@@ -29,10 +29,6 @@ import (
 // nothing; only approve-tenant does.
 const TenantRequestsDir = "tenant-requests"
 
-// peopleTenant is kernel's reserved tenant for personal principals. It is not
-// created from operator config and cannot be requested.
-const peopleTenant = "people"
-
 // TenantRequestPath returns the path of the request for tenant within a config dir.
 func TenantRequestPath(cfgDir, tenant string) string {
 	return filepath.Join(cfgDir, TenantRequestsDir, tenant+".yaml")
@@ -130,7 +126,7 @@ func approveTenant(cfgDir, tenant, issuedTid string) error {
 		err = syncTenantNamespaceRules(cfgDir, tenant, idps)
 	}
 	if err == nil {
-		err = syncTenantRoleRules(cfgDir, tenant, idps)
+		err = syncTenantRoleRules(cfgDir, tenant, idps, declaresPersonalIdentity(cfg))
 	}
 	if err != nil {
 		if rbErr := os.Rename(oauthPath, reqPath); rbErr != nil {
@@ -158,8 +154,9 @@ and only the rules the file does not already hold are appended. A generated
 rule for the tenant that its oauth.yaml no longer renders (say, a claim
 matcher whose provider issuer changed) is removed. services/opa/grants/static.rego
 is synced the same way with the role "user" rule each email_domain claim
-matcher renders, and gains the role "person" rule (an Apple, Google or
-Microsoft login no tenant routes) if it lacks it. Hand-written rules are left as they are, and running it again
+matcher renders, and holds the role "person" rule (an Apple, Google or
+Microsoft login no tenant routes) only when operator.yaml declares a
+personal_identity tenant type. Hand-written rules are left as they are, and running it again
 changes nothing.
 
 Every tenant's oauth.yaml is checked first, exactly as deploy checks it; a
@@ -199,7 +196,7 @@ func SyncTenantRules(cfgDir, tenant string) error {
 	if err := syncTenantNamespaceRules(cfgDir, tenant, idps); err != nil {
 		return err
 	}
-	return syncTenantRoleRules(cfgDir, tenant, idps)
+	return syncTenantRoleRules(cfgDir, tenant, idps, declaresPersonalIdentity(cfg))
 }
 
 // ApproveTenantRecords approves every tenant kernel's ConfigState records as
@@ -269,9 +266,20 @@ func ApproveTenantRecords(cfgDir string, state *protoKernel.ConfigState) ([]stri
 	return approved, errors.Join(errs...)
 }
 
+// refuseRetiredPeople refuses kernel records that still hold the built-in
+// people tenant of a kernel before 3.0, by its fixed tid, under any name or
+// status (deployment.IsRetiredBuiltInTid).
+func refuseRetiredPeople(state *protoKernel.ConfigState) error {
+	for _, t := range state.GetTenants() {
+		if deployment.IsRetiredBuiltInTid(t.GetTid()) {
+			return deployment.RetiredPeopleError(fmt.Sprintf("kernel's tenant records (tenant %q, tid %q)", t.GetName(), t.GetTid()))
+		}
+	}
+	return nil
+}
+
 // recordTenants returns, sorted, the tenants kernel's ConfigState records as
-// ACTIVE that cfg does not list, other than kernel's reserved people tenant,
-// and their tids by name. These are the tenants Accounts.PromoteAccount makes
+// ACTIVE that cfg does not list, and their tids by name. These are the tenants Accounts.PromoteAccount makes
 // at runtime; the operator deploys them as it deploys operator.yaml's own,
 // without writing anything for them to the config dir. Sorted because the
 // chart renders tenants in list order and state's order is kernel's map order:
@@ -289,7 +297,7 @@ func recordTenants(cfg *protoOperator.Config, state *protoKernel.ConfigState) ([
 	var errs []error
 	for _, t := range state.GetTenants() {
 		tenant := t.GetName()
-		if t.GetStatus() != protoKernel.TenantStatus_TENANT_STATUS_ACTIVE || tenant == peopleTenant || listed[tenant] {
+		if t.GetStatus() != protoKernel.TenantStatus_TENANT_STATUS_ACTIVE || listed[tenant] {
 			continue
 		}
 		if err := validateNewTenant(cfg, tenant); err != nil {
@@ -426,9 +434,6 @@ func appendTenantToSettings(cfgDir, tenant, issuedTid string) error {
 func validateNewTenant(cfg *protoOperator.Config, tenant string) error {
 	if errs := validation.IsDNS1123Label(tenant); len(errs) > 0 {
 		return fmt.Errorf("tenant name %q: %s", tenant, strings.Join(errs, "; "))
-	}
-	if tenant == peopleTenant {
-		return fmt.Errorf("tenant name %q is reserved by kernel", tenant)
 	}
 	for _, t := range cfg.GetTenants() {
 		if t == tenant {
@@ -573,14 +578,14 @@ func renderedRulePattern(ns string) *regexp.Regexp {
 // wins (user's requires not roles["admin"]). Every rendered rule grants the
 // same {"user"}, so two of them matching one caller cannot conflict either.
 //
-// The tenant-independent personRoleRule is appended too when the file lacks
-// it, so a static.rego written before that rule existed gains it on the next
-// approve-tenant or sync-tenant-rules.
+// The tenant-independent personRoleRule is kept to what personalIdentity
+// (declaresPersonalIdentity) says: appended when the fleet declares a personal
+// identity tenant type and the file lacks it, removed when it declares none.
 //
 // As with namespace.rego, the file is never regenerated: a rendered rule for
 // tenant its oauth.yaml no longer renders is removed, every other rule stays
 // byte-for-byte, missing rules are appended, and a second run changes nothing.
-func syncTenantRoleRules(cfgDir, tenant string, idps []TenantIdp) error {
+func syncTenantRoleRules(cfgDir, tenant string, idps []TenantIdp, personalIdentity bool) error {
 	if _, err := os.Stat(OPAPolicyDir(cfgDir)); os.IsNotExist(err) {
 		return nil
 	}
@@ -609,7 +614,9 @@ func syncTenantRoleRules(cfgDir, tenant string, idps []TenantIdp) error {
 			updated += rule
 		}
 	}
-	if !strings.Contains(updated, personRoleRule) {
+	if !personalIdentity {
+		updated = strings.ReplaceAll(updated, personRoleRule, "")
+	} else if !strings.Contains(updated, personRoleRule) {
 		updated += personRoleRule
 	}
 	if updated == string(existing) {

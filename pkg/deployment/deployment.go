@@ -28,17 +28,54 @@ const NamespacePrefix = "tac-"
 // used before deployments.
 const LegacyNamespace = "schematic"
 
-// The reserved tenants every deployment has, and their fixed tids. All-digit
-// tids are the platform's; a minted tid starts with a letter (kernel#3).
+// The reserved tenant every deployment has, and its fixed tid. All-digit
+// tids are the platform's; a minted tid starts with a letter (kernel#3). A
+// personal identity tenant is not reserved: the fleet declares it, as any
+// tenant (kernel#142).
 const (
-	PeopleTenant  = "people"
-	PeopleTid     = "00000001"
 	RestoreTenant = "restore"
 	RestoreTid    = "00000002"
 )
 
 // reservedTids are the reserved tenants' tids, by tenant name.
-var reservedTids = map[string]string{PeopleTenant: PeopleTid, RestoreTenant: RestoreTid}
+var reservedTids = map[string]string{RestoreTenant: RestoreTid}
+
+// The built-in personal tenant of kernels before 3.0, retired by kernel#142:
+// its name and fixed tid. They are named here only so the operator refuses a
+// kernel record, kernel.yaml or cluster that still holds it: there is no
+// in-place migration to 3.0 (a fresh 3.0 deploy), and pruning its namespace
+// would delete every person's data. The marker exempts these two lines, and
+// only them, from this package's source scan (deployment_test.go).
+const (
+	retiredBuiltInName = "people"   // kernel#142: retired, refused
+	retiredBuiltInTid  = "00000001" // kernel#142: retired, refused
+)
+
+// IsRetiredBuiltInTid reports whether tid is the retired built-in people
+// tenant's fixed tid. Kernel records and TenantNamespaces are matched by it
+// alone: a 3.0 tenant of any name, people included, has a tid of its own.
+func IsRetiredBuiltInTid(tid string) bool {
+	return tid == retiredBuiltInTid
+}
+
+// IsRetiredPeopleDelegate reports whether a kernel.yaml delegate in tenant,
+// carrying tid, was issued for the retired built-in people tenant: it carries
+// that tenant's fixed tid, or it is in a tenant of its name, carries no tid,
+// and the fleet gives that tenant no tid (fleetTid): a kernel.yaml before 3.0
+// carried none for it, its tid being fixed. A delegate of a people tenant a 3.0
+// fleet declares, with its own tid, is not one, even when it lacks the tid.
+func IsRetiredPeopleDelegate(tenant, tid, fleetTid string) bool {
+	return tid == retiredBuiltInTid || (tenant == retiredBuiltInName && tid == "" && fleetTid == "")
+}
+
+// RetiredPeopleError is the refusal of where, which holds the retired
+// built-in people tenant.
+func RetiredPeopleError(where string) error {
+	return fmt.Errorf("%s holds the built-in %q tenant (tid %s) of a kernel before 3.0, which 3.0 retired (kernel#142): "+
+		"there is no in-place upgrade, so the operator refuses it rather than delete that tenant's namespace and claims; "+
+		"deploy 3.0 fresh and declare the personal identity tenant as a personal_identity tenant type (docs/uni-config.md)",
+		where, retiredBuiltInName, retiredBuiltInTid)
+}
 
 // DeploymentLabel is the label the top pipeline sets on tac-<deployment>;
 // deploymentproxy reads the deployment from it, never from the name.
@@ -156,9 +193,8 @@ func PigeonsNamespaces(cfg *protoOperator.Config, tenant string) map[string]stri
 }
 
 // TenantTids returns, by tenant name, the tid of every tenant that gets a
-// tenant namespace: each of cfg's tenants and the reserved people and
-// restore. Empty when cfg names no deployment: there are no tenant namespaces
-// then.
+// tenant namespace: each of cfg's tenants and the reserved restore. Empty
+// when cfg names no deployment: there are no tenant namespaces then.
 func TenantTids(cfg *protoOperator.Config) map[string]string {
 	if cfg.GetDeployment() == "" {
 		return map[string]string{}
@@ -180,8 +216,8 @@ func TenantTids(cfg *protoOperator.Config) map[string]string {
 //   - deployment, when set, is a valid name, and namespace is unset, its
 //     default, or tac-<deployment>;
 //   - every tid is a valid one, not all digits, and no two tenants share one;
-//   - a tid names a listed tenant; a reserved tenant (people, restore) may be
-//     listed, and its tid, if given, is its reserved one;
+//   - a tid names a listed tenant; the reserved restore may be listed, and its
+//     tid, if given, is its reserved one;
 //   - with a deployment, every other tenant has a tid, and every namespace it
 //     makes is a valid namespace name.
 func Validate(cfg *protoOperator.Config) error {

@@ -375,7 +375,7 @@ func (r *Reconciler) reconcile(ctx context.Context) error {
 		return fmt.Errorf("generating charts: %w", err)
 	}
 
-	deployed, err := r.apply(ctx, charts, chartCfg, sc)
+	deployed, err := r.apply(ctx, charts, sc)
 	if err != nil {
 		return fmt.Errorf("applying charts: %w", err)
 	}
@@ -478,6 +478,22 @@ func RecordsGates(hasProvider bool, sc *ServiceConfigs) (prune, tenantsRead bool
 	return prune, tenantsRead
 }
 
+// SyncTenantNamespaces is a pass's tenant namespace step: it brings the
+// TenantNamespace objects to the tenants of the pass's chart config
+// (chartConfig of sc; syncTenantNamespaces), deleting one that no tenant
+// names any more only when sc's read of kernel's records allows it
+// (RecordsGates), and says whether the running release may then be upgraded
+// (tenantsRead).
+func (r *Reconciler) SyncTenantNamespaces(ctx context.Context, sc *ServiceConfigs) (tenantsRead bool, err error) {
+	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
+	r.noteRecordsRefused(sc)
+	covered, err := r.syncTenantNamespaces(ctx, chartConfig(r.cfg, sc), prune)
+	if err != nil {
+		return false, fmt.Errorf("syncing tenant namespaces: %w", err)
+	}
+	return tenantsRead && covered, nil
+}
+
 // noteRecordsRefused logs when kernel starts or stops refusing the operator
 // the read of its tenant records: once per change, not every pass.
 func (r *Reconciler) noteRecordsRefused(sc *ServiceConfigs) {
@@ -498,7 +514,7 @@ func (r *Reconciler) noteRecordsRefused(sc *ServiceConfigs) {
 // apply installs or upgrades the "schematic" Helm release using the in-memory
 // chart files produced by the generator. A nil release means tenant discovery
 // is incomplete. A fresh cluster can still install to start kernel.
-func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, chartCfg *protoOperator.Config, sc *ServiceConfigs) (*helmrelease.Release, error) {
+func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, sc *ServiceConfigs) (*helmrelease.Release, error) {
 	ns := r.namespace()
 
 	getter := &inClusterGetter{
@@ -533,13 +549,10 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, chartCfg *p
 	if _, err := LatestOrdinaryRelease(actionCfg, ch); err != nil && err != helmdriver.ErrReleaseNotFound {
 		return nil, err
 	}
-	prune, tenantsRead := RecordsGates(r.configProvider != nil, sc)
-	r.noteRecordsRefused(sc)
-	covered, err := r.syncTenantNamespaces(ctx, chartCfg, prune)
+	tenantsRead, err := r.SyncTenantNamespaces(ctx, sc)
 	if err != nil {
-		return nil, fmt.Errorf("syncing tenant namespaces: %w", err)
+		return nil, err
 	}
-	tenantsRead = tenantsRead && covered
 	svcValues := map[string]interface{}{}
 	if sc != nil && sc.Values != nil {
 		svcValues = sc.Values

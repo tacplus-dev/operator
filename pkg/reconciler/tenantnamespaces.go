@@ -79,6 +79,10 @@ func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperato
 	var conflicts []error
 	for i := range list.Items {
 		tn := &list.Items[i]
+		// A cluster a kernel before 3.0 ran on: nothing is created or deleted.
+		if deployment.IsRetiredBuiltInTid(tn.Spec.Tid) {
+			return false, deployment.RetiredPeopleError(fmt.Sprintf("TenantNamespace %s/%s", ns, tn.Name))
+		}
 		existing[tn.Spec.Tid] = tn
 		if _, ok := tenantOf[tn.Name]; ok && tn.Spec.Tid != tn.Name {
 			conflicts = append(conflicts, fmt.Errorf("TenantNamespace %s/%s has tid %s; the operator names each by its tid", ns, tn.Name, tn.Spec.Tid))

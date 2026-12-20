@@ -128,7 +128,7 @@ func TestDefaultOPAPolicyIsWrittenOwnerOnly(t *testing.T) {
 	if err := os.MkdirAll(dest, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteDefaultOPAPolicy(dest, []string{"https://accounts.google.com"}, nil); err != nil {
+	if err := WriteDefaultOPAPolicy(dest, []string{"https://accounts.google.com"}, nil, false); err != nil {
 		t.Fatalf("WriteDefaultOPAPolicy: %v", err)
 	}
 	var files int

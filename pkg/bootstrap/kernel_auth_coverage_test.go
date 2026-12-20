@@ -16,6 +16,8 @@ import (
 func everyPlatformServiceConfig() *protoOperator.Config {
 	return &protoOperator.Config{
 		Namespace: "schematic",
+		Tenants:   []string{"acme"},
+		TenantIds: map[string]string{"acme": "a1b2c3d4"},
 		OptionalServices: &protoOperator.OptionalServices{
 			Echo:      true,
 			Messaging: true,

@@ -10,18 +10,30 @@ import (
 	"strings"
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
+	wrapperSpiffe "github.com/tacplus-dev/operator/tacplus/chassis/spiffe"
 	protoTenantTypes "github.com/tacplus-dev/operator/tacplus/types/common/tenanttypes"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
+
+// declaresPersonalIdentity reports whether cfg declares a tenant type carrying
+// personal_identity (kernel#142): only then does kernel mint personal tokens,
+// so only then does the OPA policy give role "person" (personRoleRule).
+func declaresPersonalIdentity(cfg *protoOperator.Config) bool {
+	return slices.ContainsFunc(cfg.GetTenantTypes(), (*protoTenantTypes.TenantType).GetPersonalIdentity)
+}
 
 // validateTenantTypes checks, at assembly, the tenant types operator.yaml
 // declares (tenant_types, tacplus#1273) and the tenants it types with them
 // (tenant_typing), so a bad declaration fails here and not in a kernel pod:
 // each type is declared once, with a selection, offering tenant-owned
-// services of this fleet; each typing types a tenant of tenants (never the
-// reserved people or restore) with a declared type, a selection that type
-// allows, and a singleton type's tenant once. Kernel checks the same when it
-// starts, and alone knows which tenants it already holds.
+// services of this fleet, at most one carrying personal_identity, and only a
+// singleton, protected one; each typing types a tenant of tenants (never the
+// reserved restore) with a declared type, a selection that type allows, and a
+// singleton type's tenant once. The personal identity type's tenant is named
+// after it, and tenants lists it typed so (kernel#142): kernel takes that
+// tenant only from its bootstrap tenants, which the operator renders from
+// tenants. Kernel checks the same when it starts, and alone knows which
+// tenants it already holds.
 func validateTenantTypes(cfg *protoOperator.Config) error {
 	tenantOwned, err := TenantOwnedServices()
 	if err != nil {
@@ -29,7 +41,21 @@ func validateTenantTypes(cfg *protoOperator.Config) error {
 	}
 	declared := make(map[string]*protoTenantTypes.TenantType, len(cfg.GetTenantTypes()))
 	var errs []error
+	var personal []string
 	for _, tt := range cfg.GetTenantTypes() {
+		if tt.GetPersonalIdentity() {
+			personal = append(personal, tt.GetName())
+			if !tt.GetSingleton() || !tt.GetProtected() {
+				errs = append(errs, fmt.Errorf("tenant_types: %q carries personal_identity and so must be singleton and protected", tt.GetName()))
+			}
+			// Its tenant, /tenants/<name>, is every person's token namespace.
+			ns := "/tenants/" + tt.GetName()
+			if normal, err := wrapperSpiffe.NormalizeNamespace(ns); err != nil {
+				errs = append(errs, fmt.Errorf("tenant_types: %q carries personal_identity, but %s is not a valid tenant namespace: %w", tt.GetName(), ns, err))
+			} else if normal != ns {
+				errs = append(errs, fmt.Errorf("tenant_types: %q carries personal_identity, but %s is not a valid tenant namespace: it normalises to %s", tt.GetName(), ns, normal))
+			}
+		}
 		if declared[tt.GetName()] != nil {
 			errs = append(errs, fmt.Errorf("tenant_types: %q is declared twice", tt.GetName()))
 		}
@@ -45,7 +71,7 @@ func validateTenantTypes(cfg *protoOperator.Config) error {
 	}
 	typedAs := map[string][]string{}
 	for tenant, typing := range cfg.GetTenantTyping() {
-		if tenant == deployment.PeopleTenant || tenant == deployment.RestoreTenant {
+		if tenant == deployment.RestoreTenant {
 			errs = append(errs, fmt.Errorf("tenant_typing: %q is reserved and takes no type", tenant))
 			continue
 		}
@@ -58,6 +84,9 @@ func validateTenantTypes(cfg *protoOperator.Config) error {
 			continue
 		}
 		typedAs[tt.GetName()] = append(typedAs[tt.GetName()], tenant)
+		if tt.GetPersonalIdentity() && tenant != tt.GetName() {
+			errs = append(errs, fmt.Errorf("tenant_typing: %q: tenant type %q carries personal_identity: its tenant is %q", tenant, tt.GetName(), tt.GetName()))
+		}
 		if problem := refusedSelection(tt, typing.GetServices()); problem != "" {
 			errs = append(errs, fmt.Errorf("tenant_typing: %q: %s", tenant, problem))
 		}
@@ -67,6 +96,12 @@ func validateTenantTypes(cfg *protoOperator.Config) error {
 			slices.Sort(tenants)
 			errs = append(errs, fmt.Errorf("tenant_typing: tenant type %q is a singleton but types %s", name, strings.Join(tenants, ", ")))
 		}
+	}
+	if len(personal) > 1 {
+		errs = append(errs, fmt.Errorf("tenant_types: %s all carry personal_identity; at most one type may", strings.Join(personal, ", ")))
+	}
+	if len(personal) == 1 && cfg.GetTenantTyping()[personal[0]].GetTenantType() != personal[0] {
+		errs = append(errs, fmt.Errorf("tenant_types: %q carries personal_identity: tenants must list %q, typed %q", personal[0], personal[0], personal[0]))
 	}
 	// Map order is random: one order, so one message, for one config.
 	slices.SortFunc(errs, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })

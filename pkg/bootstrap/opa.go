@@ -56,8 +56,14 @@ func BuildOpaPolicy(entryPoint string, bundle *protoFilesystem.Directory) *proto
 
 // DefaultOPABundle returns a filesystem.Directory containing a default
 // entitlements policy seeded with trusted_issuer rules for each idpIssuer and
-// (issuer, client_id) → tenant namespace rules for each tenantIdp.
-func DefaultOPABundle(idpIssuers []string, tenantIdps []TenantIdp) *protoFilesystem.Directory {
+// (issuer, client_id) → tenant namespace rules for each tenantIdp. Its grants
+// give role "person" (personRoleRule) only when personalIdentity: the fleet
+// declares a personal identity tenant type (declaresPersonalIdentity).
+func DefaultOPABundle(idpIssuers []string, tenantIdps []TenantIdp, personalIdentity bool) *protoFilesystem.Directory {
+	grants := defaultGrantsRego
+	if personalIdentity {
+		grants += personRoleRule
+	}
 	var rules strings.Builder
 	for _, iss := range idpIssuers {
 		fmt.Fprintf(&rules, "trusted_issuer if {\n\tinput.claims.origin_iss == %q\n}\n", iss)
@@ -88,7 +94,7 @@ func DefaultOPABundle(idpIssuers []string, tenantIdps []TenantIdp) *protoFilesys
 				Name:       "grants",
 				Permission: perm755,
 				Files: []*protoFilesystem.File{
-					{Name: "static.rego", Permission: perm644, Content: []byte(defaultGrantsRego)},
+					{Name: "static.rego", Permission: perm644, Content: []byte(grants)},
 				},
 			},
 			{
@@ -332,8 +338,8 @@ func issuerNamespaceRule(idp TenantIdp) string {
 }
 
 // WriteDefaultOPAPolicy writes the default OPA entitlements policy to disk.
-func WriteDefaultOPAPolicy(destDir string, idpIssuers []string, tenantIdps []TenantIdp) error {
-	return WriteOPABundle(DefaultOPABundle(idpIssuers, tenantIdps), destDir)
+func WriteDefaultOPAPolicy(destDir string, idpIssuers []string, tenantIdps []TenantIdp, personalIdentity bool) error {
+	return WriteOPABundle(DefaultOPABundle(idpIssuers, tenantIdps, personalIdentity), destDir)
 }
 
 // LoadOPAPolicy reads an OPA policy directory from disk and returns an OpaPolicy proto.
@@ -444,11 +450,14 @@ const defaultGrantsRego = `# Static role grants — not derived from IDP claims.
 package entitlements.grants
 
 default roles := set()
-` + personRoleRule
+`
 
 // personRoleRule gives role "person" to a login kernel mints a personal token
-// for: one from Apple, Google or a Microsoft directory that no tenant routes.
-// The issuers are the ones kernel's PeopleTenant.providerForIssuer recognises —
+// for: one from Apple, Google or a Microsoft directory that no tenant routes,
+// which kernel mints only when the fleet declares a personal identity tenant
+// (kernel#142) and refuses otherwise. It is rendered only then
+// (declaresPersonalIdentity), so the grant never rests on kernel's refusal alone.
+// The issuers are the ones kernel's PersonalIdentityTenant.providerForIssuer recognises —
 // a Microsoft token's iss names its directory, never the common endpoint. A
 // person routed into a tenant resolves a namespace, so this rule and the
 // tenant's "user" rules never match the same caller. The application's

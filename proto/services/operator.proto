@@ -124,7 +124,7 @@ message Topology {
 
   // stratum_members is how many members each tenant's Stratum has: one
   // StatefulSet per tenant (every tenant in Config.tenants but the reserved
-  // restore, plus the reserved people), in the tenant's namespace, its members
+  // restore), in the tenant's namespace, its members
   // spread across zones, each journalling every write to its own claim and a
   // write acked once two hold it (stratum#87). Default and minimum 3, at most
   // 64; anything else is refused.
@@ -472,7 +472,7 @@ message Config {
 
   // tenant_ids gives each tenant in tenants its tid (kernel#3): exactly 8 of
   // [0-9a-z], immutable and never reused, and not all digits (that range is
-  // the platform's: people is 00000001, restore 00000002). Keyed by tenant name.
+  // the platform's: restore is 00000002). Keyed by tenant name.
   // Required for every tenant when deployment is set: the tid names the
   // tenant's namespace, and the operator renders it into kernel's
   // Config.tenants so kernel keeps it as the tenant's id.
@@ -508,9 +508,11 @@ message Config {
   // (tacplus-dev/tacplus#1273): which tenants may exist is the fleet's
   // decision, not kernel's (kernel#142). The operator renders them into
   // kernel's Config.tenant_types; with none declared, kernel creates no
-  // tenant (the reserved people tenant aside). Assembly refuses a malformed
-  // declaration, or a type offering a service that is not one of the
-  // fleet's tenant-owned services.
+  // tenant. A type carrying personal_identity makes its one tenant, named
+  // after it, the fleet's personal identity tenant (kernel#142): tenants must
+  // list it, typed with that type. Assembly refuses a malformed declaration,
+  // or a type offering a service that is not one of the fleet's tenant-owned
+  // services.
   repeated tenanttypes.TenantType tenant_types = 32 [(spec.assert_max_size) = 64];
 
   // tenant_typing gives a tenant in tenants its type and service selection,

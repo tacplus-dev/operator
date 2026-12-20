@@ -179,9 +179,7 @@ func TestDelegatesMatchTheNamespaceEachInstanceRunsIn(t *testing.T) {
 	}
 }
 
-// Kernel keeps the tid the operator rendered the tenant's namespace with. The
-// reserved people tenant is listed too, for its Stratum seeds alone, with no
-// tid (TestBootstrapTenantsCarryEachTenantsStratumSeeds).
+// Kernel keeps the tid the operator rendered the tenant's namespace with.
 func TestKernelBootstrapListsTenantsWithTheirTids(t *testing.T) {
 	dc, err := BuildDeployConfigs(writeDeploymentFixture(t, deploymentFixtureConfig()))
 	if err != nil {
@@ -192,9 +190,8 @@ func TestKernelBootstrapListsTenantsWithTheirTids(t *testing.T) {
 		t.Fatal(err)
 	}
 	tenants := kernel.GetTenants()
-	if len(tenants) != 2 || tenants[0].GetName() != "acme" || tenants[0].GetTid() != "a1b2c3d4" ||
-		tenants[1].GetName() != "people" || tenants[1].GetTid() != "" {
-		t.Errorf("kernel tenants = %v, want acme with tid a1b2c3d4, then people with none", tenants)
+	if len(tenants) != 1 || tenants[0].GetName() != "acme" || tenants[0].GetTid() != "a1b2c3d4" {
+		t.Errorf("kernel tenants = %v, want acme with tid a1b2c3d4 alone", tenants)
 	}
 }
 
@@ -217,7 +214,6 @@ func TestRecordTenantsCarryTheirTids(t *testing.T) {
 	state := &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
 		{Name: "acme", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "a1b2c3d4"},
 		{Name: "zeta", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "z1y2x3w4"},
-		{Name: "people", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "00000001"},
 	}}
 	tenants, tids, err := recordTenants(cfg, state)
 	if err != nil {
@@ -234,27 +230,39 @@ func TestRecordTenantsCarryTheirTids(t *testing.T) {
 }
 
 // The provider says when kernel's records were read: only then may the
-// reconciler delete a tenant's namespace.
+// reconciler delete a tenant's namespace. Only the reader's read flag says so,
+// never the shape of the state it returns: a state, empty or not, from a read
+// that did not happen completes nothing.
 func TestProviderReportsWhetherRecordsWereRead(t *testing.T) {
 	dir := writeDeploymentFixture(t, deploymentFixtureConfig())
-	unread, err := NewServiceConfigProvider(dir, func() *protoKernel.ConfigState { return nil })(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unread.TenantsComplete {
-		t.Error("no records read, yet TenantsComplete")
-	}
-	read, err := NewServiceConfigProvider(dir, func() *protoKernel.ConfigState {
-		return &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
-			{Name: "people", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "00000001"},
-			{Name: "zeta", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "z1y2x3w4"},
-		}}
-	})(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !read.TenantsComplete || read.TenantIds["zeta"] != "z1y2x3w4" {
-		t.Errorf("records read: TenantsComplete = %v, TenantIds = %v", read.TenantsComplete, read.TenantIds)
+	zeta := &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
+		{Name: "zeta", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE, Tid: "z1y2x3w4"},
+	}}
+	for _, tc := range []struct {
+		name     string
+		state    *protoKernel.ConfigState
+		read     bool
+		complete bool
+		tenants  int
+	}{
+		{"unread", nil, false, false, 0},
+		{"unread, empty state", &protoKernel.ConfigState{}, false, false, 0},
+		{"unread, with a tenant", zeta, false, false, 0},
+		{"read", zeta, true, true, 1},
+		// Kernel holds no tenant until the fleet lists one (none is built in,
+		// kernel#142): an empty read is still a read.
+		{"read, empty", &protoKernel.ConfigState{}, true, true, 0},
+	} {
+		sc, err := NewServiceConfigProvider(dir, func() (*protoKernel.ConfigState, bool, error) { return tc.state, tc.read, nil })(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sc.TenantsComplete != tc.complete || len(sc.Tenants) != tc.tenants {
+			t.Errorf("%s: TenantsComplete = %v, Tenants = %v; want %v, %d", tc.name, sc.TenantsComplete, sc.Tenants, tc.complete, tc.tenants)
+		}
+		if tc.tenants == 1 && sc.TenantIds["zeta"] != "z1y2x3w4" {
+			t.Errorf("%s: TenantIds = %v", tc.name, sc.TenantIds)
+		}
 	}
 }
 
@@ -295,7 +303,7 @@ func TestEveryServiceBootstrapNamesItsKernelTokenFile(t *testing.T) {
 			t.Errorf("%s bootstrap config lacks %q:\n%s", name, want, config)
 		}
 	}
-	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "redo", "widgeter", "stratum-acme", "stratum-people"} {
+	for _, name := range []string{"gateway", "eventbus", "oauth", "opa", "redo", "widgeter", "stratum-acme"} {
 		if !seen[name] {
 			t.Errorf("no %s bootstrap config built (built: %v)", name, seen)
 		}

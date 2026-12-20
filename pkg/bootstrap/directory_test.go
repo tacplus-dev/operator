@@ -82,10 +82,10 @@ func TestDirectoryLifecycle(t *testing.T) {
 
 func TestLegacyRecordsSkipConfiguredTenant(t *testing.T) {
 	dir := writeDeploymentFixture(t, deploymentFixtureConfig())
-	provider := NewServiceConfigProvider(dir, func() *protoKernel.ConfigState {
+	provider := NewServiceConfigProvider(dir, func() (*protoKernel.ConfigState, bool, error) {
 		return &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
 			{Name: "acme", Tid: "n1e2w3x4", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE},
-		}}
+		}}, true, nil
 	})
 	sc, err := provider(0)
 	if err != nil {

@@ -174,7 +174,7 @@ func DeployedServiceInstances(cfg *protoOperator.Config) ([]ServiceInstance, err
 	var out []ServiceInstance
 	for _, svc := range DeployedKernelAuthServices(cfg) {
 		// Stratum is per tenant (#2), and its tenants are its own: every listed
-		// one but restore, and people (helm.StratumTenants).
+		// one but restore (helm.StratumTenants).
 		if svc == stratumServiceName {
 			for _, tenant := range helm.StratumTenants(cfg) {
 				out = append(out, ServiceInstance{Service: svc, Tenant: tenant})

@@ -60,15 +60,14 @@ func recordTenantsTestDir(t *testing.T) string {
 var longTenant = strings.Repeat("a", 56) + "-com"
 
 // recordTenantsTestState is kernel's ConfigState after a PromoteAccount made
-// thescottsweb-com, next to records the operator must not deploy anew: the
-// reserved people tenant, a suspended tenant, acme (operator.yaml lists it
+// thescottsweb-com, next to records the operator must not deploy anew: a
+// suspended tenant, acme (operator.yaml lists it
 // already) and a tenant whose name, a valid label of its own, makes dog's
 // object name ("dog-<tenant>0") longer than Kubernetes allows.
 func recordTenantsTestState() *protoKernel.ConfigState {
 	active := protoKernel.TenantStatus_TENANT_STATUS_ACTIVE
 	state := &protoKernel.ConfigState{Tenants: []*protoKernel.Tenant{
 		{Name: "thescottsweb-com", Status: active, Tid: "web00001"},
-		{Name: "people", Status: active},
 		{Name: "dormant", Status: protoKernel.TenantStatus_TENANT_STATUS_SUSPENDED},
 		{Name: "acme", Status: active, Tid: "acme0001"},
 		{Name: longTenant, Status: active},
@@ -90,7 +89,7 @@ func TestServiceConfigProviderPicksUpRecordTenants(t *testing.T) {
 	dir := recordTenantsTestDir(t)
 	before := dirFiles(t, dir)
 
-	provider := NewServiceConfigProvider(dir, recordTenantsTestState)
+	provider := NewServiceConfigProvider(dir, func() (*protoKernel.ConfigState, bool, error) { return recordTenantsTestState(), true, nil })
 	sc, err := provider(0)
 	if err != nil {
 		t.Fatal(err)

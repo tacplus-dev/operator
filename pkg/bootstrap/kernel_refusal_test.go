@@ -94,8 +94,8 @@ func TestProviderWaitsWhenKernelDoesNotRefuse(t *testing.T) {
 	}
 
 	// Before the kernel identity is up there is nothing to probe.
-	if state, err := (&kernelConfigState{}).Records(); state != nil || err != nil {
-		t.Errorf("Records() before the state client exists = %v, %v; want nil, nil", state, err)
+	if state, read, err := (&kernelConfigState{}).Records(); state != nil || read || err != nil {
+		t.Errorf("Records() before the state client exists = %v, %v, %v; want nil, false, nil", state, read, err)
 	}
 }
 
