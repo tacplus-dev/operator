@@ -145,14 +145,14 @@ func (r *Reconciler) syncTenantNamespaces(ctx context.Context, cfg *protoOperato
 		}
 	}
 
-	return covered, r.waitTenantNamespacesReady(ctx, ns, tenantOf)
+	return covered, r.waitTenantNamespacesReady(ctx, cfg, tenantOf)
 }
 
 // waitTenantNamespacesReady polls the TenantNamespace of every tid in
-// tenantOf until each reports Ready=True. A refusal fails at once; a
-// TenantNamespace still pending when the wait is over fails with its last
-// condition.
-func (r *Reconciler) waitTenantNamespacesReady(ctx context.Context, ns string, tenantOf map[string]string) error {
+// tenantOf until each reports Ready=True for the expected namespace.
+// A refusal fails at once; a pending request times out with its last condition.
+func (r *Reconciler) waitTenantNamespacesReady(ctx context.Context, cfg *protoOperator.Config, tenantOf map[string]string) error {
+	ns := deployment.PlatformNamespace(cfg)
 	timeout := r.tenantNamespaceTimeout
 	if timeout == 0 {
 		timeout = TenantNamespaceReadyTimeout
@@ -183,6 +183,9 @@ func (r *Reconciler) waitTenantNamespacesReady(ctx context.Context, ns string, t
 			case cond.ObservedGeneration != tn.Generation || tn.DeletionTimestamp != nil:
 				pending = append(pending, fmt.Errorf("tenant %q (tid %s): waiting for current TenantNamespace generation %d", tenant, tid, tn.Generation))
 			case cond.Status == metav1.ConditionTrue:
+				if want := deployment.TenantNamespace(cfg.GetDeployment(), tid); tn.Spec.Tid != tid || tn.Status.Namespace != want {
+					refused = append(refused, fmt.Errorf("tenant %q (tid %s): deploymentproxy reported Ready for an unexpected target, expected %s", tenant, tid, want))
+				}
 			case pendingReasons[cond.Reason]:
 				pending = append(pending, fmt.Errorf("tenant %q (tid %s): tenant namespace not ready: %s: %s", tenant, tid, cond.Reason, cond.Message))
 			default:

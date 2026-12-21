@@ -53,7 +53,7 @@ func pruneTestCluster(t *testing.T, tids map[string]string) client.Client {
 		objs = append(objs, &dpv1.TenantNamespace{
 			ObjectMeta: metav1.ObjectMeta{Name: tid, Namespace: "tac-prod", Annotations: map[string]string{"tacplus.dev/tenant": tenant}},
 			Spec:       dpv1.TenantNamespaceSpec{Tid: tid},
-			Status: dpv1.TenantNamespaceStatus{Conditions: []metav1.Condition{
+			Status: dpv1.TenantNamespaceStatus{Namespace: deployment.TenantNamespace("prod", tid), Conditions: []metav1.Condition{
 				{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}},
 		})
 	}
