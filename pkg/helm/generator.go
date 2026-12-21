@@ -96,7 +96,7 @@ type TagResolver interface {
 type Generator struct {
 	// Set before the first render, even under WaitForFirstConsumer. Never
 	// change this mode later. The claim template is immutable.
-	installationMarker bool
+	fleetOnly bool
 	// series is the image series derived from the operator binary, e.g. "1-2".
 	series string
 	// versionLock is the MAJOR.MINOR from the operator binary, e.g. "1.2".
@@ -125,8 +125,14 @@ type Generator struct {
 // Never apply this chart over a mixed release.
 func (g *Generator) ForFreshFleet() *Generator {
 	c := *g
-	c.installationMarker = true
+	c.fleetOnly = true
 	return &c
+}
+
+// The same read-only marker and exclusive claim apply on first boot and restart.
+// A receipt does not change who owns tenant charts or select the startup phase.
+func (g *Generator) requiresInstallationMarker() bool {
+	return g.fleetOnly || g.kernel.GetInstallation() != nil
 }
 
 // WithKernelConfig returns a copy of g that renders for kernel's Config k.
@@ -192,11 +198,11 @@ func (g *Generator) checkPinnedTenants(cfg *protoOperator.Config, topo *protoOpe
 // PodDisruptionBudget; when false neither is rendered.
 func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools bool) (*Charts, error) {
 	topo := effectiveTopology(cfg, nodeCount)
-	if g.installationMarker && (cfg.GetDeployment() == "" || len(cfg.GetTenants()) != 0 || len(cfg.GetTenantIds()) != 0) {
+	if g.fleetOnly && (cfg.GetDeployment() == "" || len(cfg.GetTenants()) != 0 || len(cfg.GetTenantIds()) != 0) {
 		return nil, fmt.Errorf("fresh fleet requires a deployment and no tenant inventory")
 	}
-	if g.installationMarker && topo.GetKernelNodes() != 1 {
-		return nil, fmt.Errorf("an installation marker requires one kernel")
+	if g.requiresInstallationMarker() && (cfg.GetDeployment() == "" || topo.GetKernelNodes() != 1) {
+		return nil, fmt.Errorf("an installation marker requires one kernel in a deployment")
 	}
 
 	// Check the prefix as part of an image repository, before interpolation
@@ -1430,7 +1436,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// Filter zero-replica services.
 	out := svcs[:0]
 	for _, s := range svcs {
-		if s.Replicas > 0 && !(g.installationMarker && s.TenantInstance) {
+		if s.Replicas > 0 && !(g.fleetOnly && s.TenantInstance) {
 			out = append(out, s)
 		}
 	}
@@ -1592,7 +1598,7 @@ type: application
 version: 0.1.0
 appVersion: %q
 `, tag)
-	if g.installationMarker {
+	if g.fleetOnly {
 		content += "annotations:\n  tacplus.dev/ownership: fleet-v1\n"
 	}
 	charts.Files["Chart.yaml"] = []byte(content)
@@ -2642,7 +2648,7 @@ spec:
           mountPath: %s
 `, dataMountPath(svc)))
 		}
-		installation := svc.KernelBootstrap && g.installationMarker
+		installation := svc.KernelBootstrap && g.requiresInstallationMarker()
 		if installation {
 			ssBuf.WriteString(`        - name: installation
           mountPath: /etc/tacplus/installation
