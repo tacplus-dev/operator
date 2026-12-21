@@ -32,15 +32,19 @@ func validMarkerObject(cm *corev1.ConfigMap, ns string) bool {
 // driver support for exclusive attachment. Before scheduling the first pod,
 // exclude stale markers. Neither absence nor AlreadyExists proves ownership.
 // An uncertain Create needs owner investigation. Never infer a UID by name.
-func initializeKernelMarker(ctx context.Context, c typed.CoreV1Interface, ns, id, createdUID string) (string, error) {
-	pv, err := kernelVolume(ctx, c, ns, id, createdUID)
+func initializeKernelMarker(ctx context.Context, c typed.CoreV1Interface, want kernelReceipt) (string, error) {
+	pv, err := kernelVolume(ctx, c, want.namespace, want.installation, want.claimUID)
 	if err != nil {
 		return "", err
 	}
-	raw, err := markerDocument(id, string(pv.UID), "initializing")
+	if !want.matches(pv) {
+		return "", errors.New("kernel storage changed after staging")
+	}
+	raw, err := markerDocument(want.installation, want.volumeUID, "initializing")
 	if err != nil {
 		return "", err
 	}
+	ns := want.namespace
 	created, err := c.ConfigMaps(ns).Create(ctx, &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "kernel-installation", Namespace: ns},
 		Data:       map[string]string{"marker.json": raw},
@@ -56,6 +60,11 @@ func initializeKernelMarker(ctx context.Context, c typed.CoreV1Interface, ns, id
 
 var errAwaitKernelBinding = errors.New("waiting for kernel claim binding")
 
+func freshKernelClaim(pvc *corev1.PersistentVolumeClaim, createdUID string) bool {
+	return string(pvc.UID) == createdUID && pvc.DeletionTimestamp == nil &&
+		pvc.Spec.DataSource == nil && pvc.Spec.DataSourceRef == nil && exclusive(pvc.Spec.AccessModes)
+}
+
 func kernelVolume(ctx context.Context, c typed.CoreV1Interface, ns, id, createdUID string) (*corev1.PersistentVolume, error) {
 	if ns == "" || !validInstallationID(id) || createdUID == "" {
 		return nil, errors.New("missing or invalid installation identity")
@@ -64,11 +73,10 @@ func kernelVolume(ctx context.Context, c typed.CoreV1Interface, ns, id, createdU
 	if err != nil {
 		return nil, err
 	}
-	if string(pvc.UID) != createdUID || pvc.DeletionTimestamp != nil || pvc.Spec.DataSource != nil ||
-		pvc.Spec.DataSourceRef != nil || !exclusive(pvc.Spec.AccessModes) {
+	if !freshKernelClaim(pvc, createdUID) {
 		return nil, errors.New("expected a fresh exclusive kernel claim")
 	}
-	// Delayed binding may require scheduling the marker-blocked Kernel pod first.
+	// Delayed binding may require scheduling a non-writing consumer first.
 	if pvc.Status.Phase == corev1.ClaimPending {
 		return nil, errAwaitKernelBinding
 	}
@@ -122,12 +130,16 @@ type kernelReceipt struct {
 	claimUID, markerUID, volumeUID, driver, handle             string
 }
 
+func (r kernelReceipt) matches(pv *corev1.PersistentVolume) bool {
+	return string(pv.UID) == r.volumeUID && pv.Spec.CSI.Driver == r.driver && pv.Spec.CSI.VolumeHandle == r.handle
+}
+
 // The owner must continuously exclude writers and traffic through the final CAS.
 // owner revalidates that exclusion, the cluster, namespace UID and the pinned
 // receipt on every call. read verifies the offline snapshot and returns only
 // after detaching. Neither callback may reuse evidence from an earlier attempt.
 func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want kernelReceipt,
-	owner func() (kernelReceipt, error), read func() (kernelSnapshotIdentity, error)) error {
+	owner func() (kernelReceipt, error), initialize func() error, read func() (kernelSnapshotIdentity, error)) error {
 	if owner == nil || read == nil || want.receiptUID == "" || want.cluster == "" || want.namespaceUID == "" || want.markerUID == "" || !validInstallationID(want.volumeUID) {
 		return errors.New("missing installation owner or evidence")
 	}
@@ -149,7 +161,7 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 		if err != nil {
 			return err
 		}
-		if string(pv.UID) != want.volumeUID || pv.Spec.CSI.Driver != want.driver || pv.Spec.CSI.VolumeHandle != want.handle {
+		if !want.matches(pv) {
 			return errors.New("kernel storage does not match owner receipt")
 		}
 		return ctx.Err()
@@ -177,6 +189,29 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 	if raw != pending && raw != established {
 		return errors.New("unexpected installation document")
 	}
+	unchanged := func() error {
+		current, err := markers.Get(ctx, "kernel-installation", metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if !validMarkerObject(current, want.namespace) || current.UID != cm.UID || current.ResourceVersion != cm.ResourceVersion || current.Data["marker.json"] != raw {
+			return errors.New("kernel installation marker changed")
+		}
+		return ctx.Err()
+	}
+	// A nil initializer permits only offline verification of an already stopped
+	// disk. Never initialize an established installation, even after a lost CAS.
+	if raw == pending && initialize != nil {
+		if err := initialize(); err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		if err := unchanged(); err != nil {
+			return err
+		}
+	}
 	snapshot, err := read()
 	if err != nil {
 		return err
@@ -188,14 +223,7 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 		return err
 	}
 	if raw == established {
-		current, err := markers.Get(ctx, "kernel-installation", metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		if !validMarkerObject(current, want.namespace) || current.UID != cm.UID || current.ResourceVersion != cm.ResourceVersion || current.Data["marker.json"] != established {
-			return errors.New("established marker changed")
-		}
-		return ctx.Err()
+		return unchanged()
 	}
 	// An uncertain write requires fresh evidence, never an automatic retry.
 	cm.Data["marker.json"] = established
