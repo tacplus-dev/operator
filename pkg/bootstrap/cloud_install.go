@@ -54,6 +54,24 @@ func (a cloudInstall) check(ctx context.Context) error {
 	if err := a.fence(ctx); err != nil {
 		return err
 	}
+	if err := a.checkTarget(ctx, false); err != nil {
+		return err
+	}
+	if err := a.checkStopped(ctx); err != nil {
+		return err
+	}
+	return a.fence(ctx)
+}
+
+func (a cloudInstall) validTarget() bool {
+	r := a.target
+	return a.client != nil && a.clusterUID != "" && a.owner != "" && a.ownerUID != "" &&
+		!strings.HasPrefix(a.owner, r.namespace) && a.owner != "default" && !strings.HasPrefix(a.owner, "kube-") &&
+		r.namespace != "kube-system" && r.namespace != "" && r.namespaceUID != "" &&
+		a.class != "" && a.classUID != "" && a.driverUID != "" && r.driver != ""
+}
+
+func (a cloudInstall) checkTarget(ctx context.Context, preflight bool) error {
 	for name, uid := range map[string]string{"kube-system": a.clusterUID, a.owner: a.ownerUID, a.target.namespace: a.target.namespaceUID} {
 		ns, err := a.client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 		if err != nil || string(ns.UID) != uid || ns.DeletionTimestamp != nil || ns.Status.Phase != corev1.NamespaceActive {
@@ -69,11 +87,33 @@ func (a cloudInstall) check(ctx context.Context) error {
 	if err != nil || string(driver.UID) != a.driverUID || driver.DeletionTimestamp != nil || !ptr.Deref(driver.Spec.AttachRequired, false) {
 		return errors.New("expected pinned attachment-tracked CSI driver")
 	}
+	if preflight {
+		// A provisioner might fill in the filesystem type later. Its defaults
+		// cannot be proven from the class before the fresh volume exists.
+		policy := ptr.Deref(driver.Spec.FSGroupPolicy, "")
+		if policy != storagev1.FileFSGroupPolicy && (policy != storagev1.ReadWriteOnceWithFSTypeFSGroupPolicy ||
+			strings.TrimSpace(sc.Parameters["csi.storage.k8s.io/fstype"]) == "") {
+			return errors.New("cannot confirm filesystem group ownership from storage class and driver")
+		}
+	}
+	return nil
+}
+
+func (a cloudInstall) checkStopped(ctx context.Context) error {
 	pods, err := a.client.CoreV1().Pods(a.target.namespace).List(ctx, metav1.ListOptions{Limit: 1})
 	if err != nil || len(pods.Items) != 0 {
 		return errors.New("expected stopped installation namespace")
 	}
-	return a.fence(ctx)
+	return nil
+}
+
+func (a cloudInstall) checkFresh(ctx context.Context) error {
+	for ns, name := range map[string]string{a.owner: cloudReceiptName, a.target.namespace: "kernel-installation"} {
+		if _, err := a.client.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			return errors.New("cannot prove absence of prior installation")
+		}
+	}
+	return nil
 }
 
 // Only the successful Create response supplies the claim UID. An existing
@@ -81,10 +121,8 @@ func (a cloudInstall) check(ctx context.Context) error {
 func (a cloudInstall) claim(ctx context.Context) (kernelReceipt, error) {
 	r := a.target
 	c := a.client.CoreV1()
-	for ns, name := range map[string]string{a.owner: cloudReceiptName, r.namespace: "kernel-installation"} {
-		if _, err := c.ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			return kernelReceipt{}, errors.New("cannot prove absence of prior installation")
-		}
+	if err := a.checkFresh(ctx); err != nil {
+		return kernelReceipt{}, err
 	}
 	if err := a.check(ctx); err != nil {
 		return kernelReceipt{}, err
@@ -185,9 +223,8 @@ func (a cloudInstall) validReceipt(cm *corev1.ConfigMap, expected map[string]str
 
 func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string, error) {
 	r := a.target
-	if a.client == nil || a.fence == nil || a.retain == nil || a.bind == nil || a.initialize == nil || a.verify == nil || a.clusterUID == "" || a.owner == "" || a.ownerUID == "" ||
-		strings.HasPrefix(a.owner, r.namespace) || a.owner == "default" || strings.HasPrefix(a.owner, "kube-") || r.namespace == "kube-system" || r.namespace == "" || r.namespaceUID == "" ||
-		a.class == "" || a.classUID == "" || a.driverUID == "" || r.driver == "" || r.cluster == "" || !validInstallationID(r.installation) ||
+	if !a.validTarget() || a.fence == nil || a.retain == nil || a.bind == nil || a.initialize == nil || a.verify == nil ||
+		r.cluster == "" || !validInstallationID(r.installation) ||
 		r.claimUID != "" || r.receiptUID != "" || r.markerUID != "" || r.volumeUID != "" || r.handle != "" {
 		return nil, "", errors.New("missing protected fresh installer input")
 	}
