@@ -1015,6 +1015,10 @@ func ValidateUniConfig(data []byte) error {
 
 // Local startup validates the expanded operator config without requiring pinned images.
 func validateUniConfigStartup(data []byte, inPod bool) error {
+	return validateUniConfigForInstallation(data, inPod, nil)
+}
+
+func validateUniConfigForInstallation(data []byte, inPod bool, want *kernelReceipt) error {
 	uc, err := ParseUniConfig(data)
 	if err != nil {
 		return err
@@ -1035,6 +1039,10 @@ func validateUniConfigStartup(data []byte, inPod bool) error {
 	if err := ValidateConfig(cfg); err != nil {
 		return fmt.Errorf("uni-config: operator: %w", err)
 	}
+	if want != nil && (!inPod || cfg.GetDeployment() == "" || cfg.GetMode() == protoOperator.OperatorMode_GENERATE_ONLY ||
+		deployment.PlatformNamespace(cfg) != want.namespace) {
+		return fmt.Errorf("uni-config: kernel deployment mismatch")
+	}
 	if !inPod {
 		return nil
 	}
@@ -1044,6 +1052,13 @@ func validateUniConfigStartup(data []byte, inPod bool) error {
 	dc, err := BuildDeployConfigs(dir)
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)
+	}
+	if want != nil {
+		binding := dc.Kernel.GetInstallation()
+		if strings.TrimSpace(want.cluster) == "" || dc.Kernel.GetClusterId() != want.cluster ||
+			binding.GetInstallationId() != want.installation || binding.GetVolumeId() != want.volumeUID {
+			return fmt.Errorf("uni-config: kernel installation mismatch")
+		}
 	}
 	g, err := newGenerator()
 	if err != nil {

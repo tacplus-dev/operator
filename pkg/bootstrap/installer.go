@@ -24,9 +24,9 @@ type kernelInstaller struct {
 	// bind schedules only a non-writing consumer under the approved placement.
 	// bind, initialize and verify return only after their pod stops and detaches.
 	bind func(context.Context, kernelReceipt) error
-	// stage pins the final private document, including the existing tenants.
+	// stage pins and returns the exact private document, including the existing tenants.
 	// record seals its binding outside the release and returns the Create UID.
-	stage  func(context.Context, kernelReceipt) (*protoKernel.Config, error)
+	stage  func(context.Context, kernelReceipt) ([]byte, error)
 	record func(context.Context, kernelReceipt) (string, error)
 	// initialize uses only the pinned bootstrap. verify independently checks
 	// the stopped disk against the expected cluster and marker, read-only.
@@ -88,12 +88,13 @@ func (i kernelInstaller) start(ctx context.Context, fresh kernelReceipt) error {
 	}
 	bound := fresh
 	bound.volumeUID, bound.handle = string(pv.UID), pv.Spec.CSI.VolumeHandle
-	cfg, err := i.stage(ctx, bound)
+	data, err := i.stage(ctx, bound)
 	if err != nil {
-		return err
+		return errors.New("unable to stage kernel deployment")
 	}
-	if cfg.GetInstallation().GetInstallationId() != bound.installation || cfg.GetInstallation().GetVolumeId() != bound.volumeUID {
-		return errors.New("staged kernel binding mismatch")
+	if err := validateUniConfigForInstallation(data, true, &bound); err != nil {
+		// Rendering diagnostics can include values from the private document.
+		return errors.New("staged deployment invalid or inconsistent with kernel receipt")
 	}
 	if err := check(); err != nil {
 		return err
