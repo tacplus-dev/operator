@@ -45,6 +45,7 @@ type cloudInstall struct {
 	target                                                                         kernelReceipt
 	fence                                                                          func(context.Context) error
 	retain                                                                         func(ctx context.Context, receiptUID, configSHA256 string) error
+	beforeHelm                                                                     func(ctx context.Context, receiptUID, configSHA256 string) error
 	bind                                                                           func(context.Context, kernelReceipt) error
 	initialize                                                                     func(context.Context, kernelReceipt, []byte) error
 	verify                                                                         func(context.Context, kernelReceipt, []byte) ([]byte, error)
@@ -68,7 +69,7 @@ func (a cloudInstall) check(ctx context.Context) error {
 
 func (a cloudInstall) validTarget() bool {
 	r := a.target
-	return a.client != nil && a.clusterUID != "" && a.owner != "" && a.ownerUID != "" &&
+	return a.clusterUID != "" && a.owner != "" && a.ownerUID != "" &&
 		!strings.HasPrefix(a.owner, r.namespace) && a.owner != "default" && !strings.HasPrefix(a.owner, "kube-") &&
 		r.namespace != "kube-system" && r.namespace != "" && r.namespaceUID != "" &&
 		a.class != "" && a.classUID != "" && a.driverUID != "" && r.driver != ""
@@ -209,13 +210,15 @@ func (a cloudInstall) detached(ctx context.Context, r kernelReceipt) (string, er
 
 // The exact private document stays with the protected caller. Only its
 // digest and non-secret storage identities belong in the immutable receipt.
+func configDigest(doc []byte) string { return fmt.Sprintf("%x", sha256.Sum256(doc)) }
+
 func (a cloudInstall) receipt(r kernelReceipt, volume string, doc []byte) map[string]string {
 	return map[string]string{
 		"version": "1", "purpose": "disposable", "project_id": a.projectID, "pipeline_id": a.pipelineID,
 		"cluster_uid": a.clusterUID, "owner_namespace_uid": a.ownerUID, "namespace": r.namespace, "namespace_uid": r.namespaceUID,
 		"installation_id": r.installation, "claim_name": "data-kernel-0", "claim_uid": r.claimUID,
 		"volume_name": volume, "volume_uid": r.volumeUID, "storage_class": a.class, "driver": r.driver,
-		"handle": r.handle, "marker_uid": r.markerUID, "config_sha256": fmt.Sprintf("%x", sha256.Sum256(doc)),
+		"handle": r.handle, "marker_uid": r.markerUID, "config_sha256": configDigest(doc),
 	}
 }
 
@@ -224,18 +227,21 @@ func (a cloudInstall) validReceipt(cm *corev1.ConfigMap, expected map[string]str
 		cm.DeletionTimestamp == nil && len(cm.OwnerReferences) == 0 && ptr.Deref(cm.Immutable, false) && len(cm.BinaryData) == 0 && maps.Equal(cm.Data, expected)
 }
 
-func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string, error) {
-	r := a.target
-	if !a.validTarget() || a.fence == nil || a.retain == nil || a.bind == nil || a.initialize == nil || a.verify == nil ||
-		r.cluster == "" || !validInstallationID(r.installation) ||
-		r.claimUID != "" || r.receiptUID != "" || r.markerUID != "" || r.volumeUID != "" || r.handle != "" {
-		return nil, "", errors.New("missing protected fresh installer input")
-	}
+func (a cloudInstall) validFreshTarget() bool {
 	for _, id := range []string{a.projectID, a.pipelineID} {
 		n, err := strconv.ParseUint(id, 10, 64)
 		if err != nil || n == 0 || strconv.FormatUint(n, 10) != id {
-			return nil, "", errors.New("invalid installer run identity")
+			return false
 		}
+	}
+	return a.validTarget() && a.target.cluster != "" && validInstallationID(a.target.installation)
+}
+
+func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string, error) {
+	r := a.target
+	if a.client == nil || !a.validFreshTarget() || a.fence == nil || a.retain == nil || a.bind == nil || a.initialize == nil || a.verify == nil ||
+		r.claimUID != "" || r.receiptUID != "" || r.markerUID != "" || r.volumeUID != "" || r.handle != "" {
+		return nil, "", errors.New("missing protected fresh installer input")
 	}
 	uc, err := ParseUniConfig(source)
 	if err != nil {

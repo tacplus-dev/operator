@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	ktesting "k8s.io/client-go/testing"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -42,7 +43,7 @@ func TestCloudInstall(t *testing.T) {
 	}
 	uc.Services["kernel"] = "cluster_id: " + want.cluster + "\n"
 	source := mustUniConfigYAML(t, uc)
-	for _, scenario := range []string{"ok", "prior-history", "reverted-marker", "rejected-input", "edge-missing", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
+	for _, scenario := range []string{"ok", "refused-phase", "lost-phase", "lost-before-phase", "prior-history", "reverted-marker", "rejected-input", "edge-missing", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			ns := func(name, uid string) *corev1.Namespace {
@@ -315,6 +316,9 @@ func TestCloudInstall(t *testing.T) {
 				obj.UID = "fresh-input"
 				return false, nil, nil
 			})
+			if scenario == "lost-before-phase" {
+				cl.PrependReactor("get", "secrets", func(ktesting.Action) (bool, runtime.Object, error) { trusted = false; return false, nil, nil })
+			}
 			a.fleet = &fleetInstaller{cfg: cfg, reader: crfake.NewClientBuilder().Build()}
 			switch scenario {
 			case "prior-history":
@@ -329,8 +333,28 @@ func TestCloudInstall(t *testing.T) {
 			case "edge-missing":
 				a.fleet.edgeUID = "retained"
 			}
+			transitioned := false
+			a.beforeHelm = func(_ context.Context, uid, hash string) error {
+				if !initialized || transitioned || uid == "" || uid != retainedUID || hash != retainedDigest {
+					t.Fatal("incorrect admission handoff")
+				}
+				transitioned = true
+				if scenario == "refused-phase" {
+					return errors.New("refused")
+				}
+				if scenario == "lost-phase" {
+					trusted = false
+				}
+				return nil
+			}
 			bound, uid, err := a.start(ctx, input)
-			if scenario == "prior-history" || scenario == "rejected-input" || scenario == "reverted-marker" || scenario == "edge-missing" {
+			if (scenario == "ok" || scenario == "refused-phase" || scenario == "lost-phase") && !transitioned {
+				t.Fatal("missing admission transition")
+			}
+			if scenario != "ok" && scenario != "refused-phase" && scenario != "lost-phase" && scenario != "rejected-input" && transitioned {
+				t.Fatal("admission attempted before prerequisites")
+			}
+			if scenario == "lost-before-phase" || scenario == "refused-phase" || scenario == "lost-phase" || scenario == "prior-history" || scenario == "rejected-input" || scenario == "reverted-marker" || scenario == "edge-missing" {
 				if err == nil || !initialized || len(bound) != 0 || uid != "" {
 					t.Fatalf("unsafe handoff %v", err)
 				}
@@ -424,5 +448,36 @@ func TestCloudInstallPods(t *testing.T) {
 				t.Fatal("wrong entrypoint")
 			}
 		})
+	}
+}
+
+func TestInstallFreshFleetRequiresPins(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	calls := 0
+	target := FreshFleetTarget{ProjectID: "1", PipelineID: "2", ClusterID: "logical", ClusterUID: "physical", InstallationID: fixtureReceipt().installation,
+		Namespace: "fleet", NamespaceUID: "ns", OwnerNamespace: "owner", OwnerNamespaceUID: "owner-id", StorageClass: "class", StorageClassUID: "sc", Driver: "driver", DriverUID: "driver-id"}
+	auth := FreshFleetAuthority{
+		Fence:      func(context.Context) error { calls++; return errors.New("no authority") },
+		Retain:     func(context.Context, string, string) error { t.Fatal("retained"); return nil },
+		BeforeHelm: func(context.Context, string, string) error { t.Fatal("transitioned"); return nil },
+	}
+	check := func(p FreshFleetTarget, a FreshFleetAuthority, want int) {
+		t.Helper()
+		calls = 0
+		if doc, uid, err := InstallFreshFleet(ctx, &rest.Config{}, nil, p, a); err == nil || doc != nil || uid != "" || calls != want {
+			t.Fatalf("unexpected authority check: %d", calls)
+		}
+	}
+	check(target, auth, 1)
+	for i := range 13 {
+		p := target
+		pins := []*string{&p.ProjectID, &p.PipelineID, &p.ClusterID, &p.ClusterUID, &p.InstallationID, &p.Namespace, &p.NamespaceUID, &p.OwnerNamespace, &p.OwnerNamespaceUID, &p.StorageClass, &p.StorageClassUID, &p.Driver, &p.DriverUID}
+		*pins[i] = ""
+		check(p, auth, 0)
+	}
+
+	for _, a := range []FreshFleetAuthority{{Retain: auth.Retain, BeforeHelm: auth.BeforeHelm}, {Fence: auth.Fence, Retain: auth.Retain}, {Fence: auth.Fence, BeforeHelm: auth.BeforeHelm}} {
+		check(target, a, 0)
 	}
 }
