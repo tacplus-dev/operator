@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"testing"
@@ -33,7 +34,7 @@ func TestCloudInstall(t *testing.T) {
 	}
 	uc.Services["kernel"] = "cluster_id: " + want.cluster + "\n"
 	source := mustUniConfigYAML(t, uc)
-	for _, scenario := range []string{"ok", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
+	for _, scenario := range []string{"ok", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			ns := func(name, uid string) *corev1.Namespace {
@@ -64,10 +65,13 @@ func TestCloudInstall(t *testing.T) {
 					}
 					return nil
 				}}
-			a.retain = func(_ context.Context, uid string) error {
+			var retainedUID, retainedDigest string
+			interrupted := errors.New("initialization interrupted")
+			a.retain = func(_ context.Context, uid, digest string) error {
 				if uid != want.receiptUID || scenario == "lost-retain" {
 					return errors.New("receipt pin not retained")
 				}
+				retainedUID, retainedDigest = uid, digest
 				return nil
 			}
 			switch scenario {
@@ -174,6 +178,12 @@ func TestCloudInstall(t *testing.T) {
 				initialized = true
 				if r != want || validateUniConfigForInstallation(b, true, &want) != nil {
 					t.Fatal("wrong staged binding")
+				}
+				if scenario == "interrupted" {
+					if retainedUID != want.receiptUID || retainedDigest != fmt.Sprintf("%x", sha256.Sum256(b)) {
+						t.Fatal("missing protected pins before initialization")
+					}
+					return interrupted
 				}
 				if scenario == "stale-receipt" {
 					cm := cl.CoreV1().ConfigMaps("owner")
@@ -289,6 +299,16 @@ func TestCloudInstall(t *testing.T) {
 				return
 			}
 			bound, uid, err := a.start(ctx, input)
+			if scenario == "interrupted" {
+				if !errors.Is(err, interrupted) || len(bound) != 0 || uid != "" {
+					t.Fatalf("unexpected interrupted install result: %v", err)
+				}
+				receipt, err := cl.CoreV1().ConfigMaps(a.owner).Get(ctx, cloudReceiptName, metav1.GetOptions{})
+				if err != nil || string(receipt.UID) != retainedUID || receipt.Data["config_sha256"] != retainedDigest {
+					t.Fatal("protected pins do not match the issued receipt")
+				}
+				return
+			}
 			if scenario == "ok" {
 				if err != nil || uid != want.receiptUID || !initialized || validateUniConfigForInstallation(bound, true, &want) != nil {
 					t.Fatalf("install failed %v", err)

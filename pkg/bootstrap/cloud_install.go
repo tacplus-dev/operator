@@ -34,14 +34,16 @@ const cloudReceiptName = "kernel-installation-receipt"
 
 // cloudInstall is restricted to a fresh, disposable, single-member Kernel.
 // The protected job must supply independently pinned identities, a continuous
-// writer and traffic fence and independent retention of the receipt UID. No CLI is registered
-// until that fence and the protected handoff are available.
+// writer and traffic fence and independent retention of the receipt UID
+// and bound configuration digest before initialization. These pins do not
+// prove provider disk identity. No CLI is registered until the fence and
+// protected handoff are available.
 type cloudInstall struct {
 	client                                                                         kubernetes.Interface
 	clusterUID, owner, ownerUID, projectID, pipelineID, class, classUID, driverUID string
 	target                                                                         kernelReceipt
 	fence                                                                          func(context.Context) error
-	retain                                                                         func(context.Context, string) error
+	retain                                                                         func(ctx context.Context, receiptUID, configSHA256 string) error
 	bind                                                                           func(context.Context, kernelReceipt) error
 	initialize                                                                     func(context.Context, kernelReceipt, []byte) error
 	verify                                                                         func(context.Context, kernelReceipt, []byte) ([]byte, error)
@@ -307,7 +309,7 @@ func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string,
 		if err := a.check(ctx); err != nil {
 			return "", err
 		}
-		if err := a.retain(ctx, string(cm.UID)); err != nil {
+		if err := a.retain(ctx, string(cm.UID), expected["config_sha256"]); err != nil {
 			return "", err
 		}
 		current = bound
