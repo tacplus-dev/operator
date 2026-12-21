@@ -1064,11 +1064,26 @@ func validateUniConfigForInstallation(data []byte, inPod bool, want *kernelRecei
 	if err != nil {
 		return err
 	}
-	charts, err := g.WithKernelConfig(dc.Kernel).WithServiceSecrets(helm.ServiceSecretsFor(cfg, uc.GetSecrets())).Generate(cfg, 0, false)
+	g = g.WithKernelConfig(dc.Kernel).WithServiceSecrets(helm.ServiceSecretsFor(cfg, uc.GetSecrets()))
+	charts, err := g.Generate(cfg, 0, false)
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)
 	}
-	unpinned, err := unpinnedImages(charts, deployment.PlatformNamespace(cfg), ServiceConfigValues(dc))
+	if err := checkImagePins(charts, deployment.PlatformNamespace(cfg), ServiceConfigValues(dc)); err != nil {
+		return err
+	}
+	if want == nil {
+		return nil
+	}
+	charts, values, err := freshFleetRender(g, dc, *want)
+	if err != nil {
+		return err
+	}
+	return checkImagePins(charts, want.namespace, values)
+}
+
+func checkImagePins(charts *helm.Charts, namespace string, values map[string]any) error {
+	unpinned, err := unpinnedImages(charts, namespace, values)
 	if err != nil {
 		return err
 	}

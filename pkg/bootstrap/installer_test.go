@@ -21,7 +21,7 @@ import (
 )
 
 // The staged document includes both existing bootstrap tenants. The installer
-// uses the ordinary mixed deployment render, including the existing image pins.
+// checks the full image pins before rendering just the fleet release.
 func stagedInstallerFixture(t *testing.T, r kernelReceipt, scenario string) []byte {
 	t.Helper()
 	dir := uniConfigFixture(t)
