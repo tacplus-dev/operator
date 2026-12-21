@@ -165,6 +165,42 @@ func TestUniConfigRoundTripsAConfigDir(t *testing.T) {
 	}
 }
 
+func TestUniConfigCarriesSignupPauseAtStartup(t *testing.T) {
+	dir := uniConfigFixture(t)
+	writeTestFile(t, filepath.Join(dir, "services", "kernel.yaml"), "cluster_id: fixture\npeople_signups_paused: true\n")
+	uc, err := AssembleUniConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err = ParseUniConfig(mustUniConfigYAML(t, uc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "work")
+	if err := ExpandUniConfig(uc, out); err != nil {
+		t.Fatal(err)
+	}
+	// Startup rewrites kernel.yaml while provisioning service delegates.
+	op, err := LoadConfig(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureServiceDelegates(out, op); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := BuildKernelConfigProto(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GetClusterId() != "fixture" || !cfg.GetPeopleSignupsPaused() {
+		t.Fatal("kernel lost the cluster ID or fleet signup pause")
+	}
+	uc.Services["kernel"] = "config_override_path: /other\n"
+	if _, err := ParseUniConfig(mustUniConfigYAML(t, uc)); err == nil || !strings.Contains(err.Error(), "unknown field(s): services.kernel.config_override_path") {
+		t.Fatalf("expected an unknown runtime override path, got %v", err)
+	}
+}
+
 // The binary serialization parses like the YAML one.
 func TestParseUniConfigAcceptsBinary(t *testing.T) {
 	uc, err := AssembleUniConfig(uniConfigFixture(t))

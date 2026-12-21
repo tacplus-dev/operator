@@ -55,6 +55,9 @@ type KernelSourceConfig struct {
 	Delegates []SourceDelegate `yaml:"delegates,omitempty"`
 	Grants    []SourceGrant    `yaml:"grants,omitempty"`
 
+	// PeopleSignupsPaused gates new personal accounts at Kernel startup.
+	PeopleSignupsPaused bool `yaml:"people_signups_paused,omitempty"`
+
 	// TraceRoles is kernel.Config.trace_roles (kernel#113): unset, kernel's
 	// default (the Skipper and the Admiral); set, exactly what it lists.
 	// Without this field the loader dropped a deployment's trace_roles and
@@ -677,6 +680,7 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 	// defaults have to be filled in here rather than left zero.
 	kernelConfig := &protoKernel.Config{
 		ClusterId:                  kernelCfg.ClusterID,
+		PeopleSignupsPaused:        kernelCfg.PeopleSignupsPaused,
 		KeyRotationIntervalSeconds: kernelCfg.KeyRotationIntervalSeconds,
 		DefaultTokenExpirySeconds:  kernelCfg.DefaultTokenExpirySeconds,
 		SpiffeTrustDomain:          trustDomain,

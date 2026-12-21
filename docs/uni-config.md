@@ -60,6 +60,10 @@ For a new deployment with one Kernel, pin a Kernel that supports `Config.install
 
 Retain both values on restart. The chart requires a ReadWriteOncePod claim and mounts the installer-owned `kernel-installation` marker read-only. The marker alone supplies the phase. Rendering never creates or promotes it. The binding leaves tenant ownership unchanged. Supply it before the first render because the claim template is immutable.
 
+## Personal account signups
+
+Set `people_signups_paused: true` in `services/kernel.yaml` to pause personal account creation. Existing accounts can still sign in. The default is false. A change takes effect when Kernel starts with the updated fleet document. The chart no longer mounts a runtime override ConfigMap.
+
 ## OPA version prerequisite
 
 Before starting this operator image, pin an OPA image that uses the same generated bootstrap path as the chassis. This also applies to an image-only upgrade on an older chart. The operator binary renders the OPA workload each time it reconciles. Regenerate OPA with a compiler that exposes Go `grpcconfig.ConfigPath()`. The fleet mounts the policies at `/etc/tacplus/bootstrap.yaml`. Older OPA images use `BOOTSTRAP_CONFIG` to locate those policies and would skip loading them. The operator no longer sets this variable for any workload. Validation checks image digests but cannot establish which bootstrap paths the image supports.
