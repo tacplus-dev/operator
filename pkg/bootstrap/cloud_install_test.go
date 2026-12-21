@@ -338,6 +338,10 @@ func TestCloudInstallPods(t *testing.T) {
 				secret = ""
 			}
 			p := installPod("fleet", phase, image, secret)
+			want := corev1.Toleration{Key: "kubernetes.io/arch", Operator: corev1.TolerationOpEqual, Value: "arm64", Effect: corev1.TaintEffectNoSchedule}
+			if len(p.Spec.Tolerations) != 1 || p.Spec.Tolerations[0] != want || len(p.Spec.NodeSelector) != 0 {
+				t.Fatalf("expected only the fleet Arm toleration and no node selector, got %+v and %v", p.Spec.Tolerations, p.Spec.NodeSelector)
+			}
 			c := p.Spec.Containers[0]
 			if p.Spec.RestartPolicy != corev1.RestartPolicyNever || p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken || len(p.Spec.Containers) != 1 || len(p.Spec.InitContainers) > 0 || c.Image != image || c.Command[0] != "java" {
 				t.Fatal("unexpected offline pod")
