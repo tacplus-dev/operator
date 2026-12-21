@@ -98,6 +98,12 @@ func TestInstallerKernelLifecycle(t *testing.T) {
 		{"verification-failed", "SCRIV"},
 		{"wrong-disk", "SCRIV"},
 		{"missing-proof", "SCRIV"},
+		{"invalid-json", "SCRIV"},
+		{"unknown-field", "SCRIV"},
+		{"duplicate-field", "SCRIV"},
+		{"partial-output", "SCRIV"},
+		{"extra-output", "SCRIV"},
+		{"failed-with-proof", "SCRIV"},
 		{"lost-promotion", "SCRIVP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,7 +273,7 @@ func TestInstallerKernelLifecycle(t *testing.T) {
 					disk = &protoKernel.KernelInstallation{InstallationId: staged.InstallationId, VolumeId: staged.VolumeId}
 					return nil
 				},
-				verify: func(context.Context, kernelReceipt) (*protoKernel.KernelInstallation, error) {
+				verify: func(context.Context, kernelReceipt) ([]byte, error) {
 					steps += "V"
 					if tc.name == "verification-failed" {
 						return nil, stop
@@ -278,11 +284,30 @@ func TestInstallerKernelLifecycle(t *testing.T) {
 					if tc.name == "wrong-disk" {
 						disk.InstallationId = want.volumeUID
 					}
-					return disk, nil
+					// VerifyInstallation prints one generated KernelInstallation and a newline.
+					output, err := protoKernel.KernelInstallationToJSON(disk)
+					if err != nil {
+						t.Fatal(err)
+					}
+					switch tc.name {
+					case "invalid-json":
+						return []byte("unexpected-private-diagnostic"), nil
+					case "unknown-field":
+						return append([]byte(`{"private-cluster":true,`), output[1:]...), nil
+					case "duplicate-field":
+						return append([]byte(`{"installation_id":"`+disk.InstallationId+`",`), output[1:]...), nil
+					case "partial-output":
+						return []byte(`{"installation_id":"` + disk.InstallationId + `"}`), nil
+					case "extra-output":
+						return append(output, output...), nil
+					case "failed-with-proof":
+						return output, errors.New("unexpected-private-diagnostic")
+					}
+					return append(output, '\n'), nil
 				},
 			}
 			err := i.start(ctx, fresh)
-			if err != nil && (strings.Contains(err.Error(), "private-cluster") || strings.Contains(err.Error(), want.installation)) {
+			if err != nil && (strings.Contains(err.Error(), "private-cluster") || strings.Contains(err.Error(), "unexpected-private-diagnostic") || strings.Contains(err.Error(), want.installation)) {
 				t.Fatal("staged config value exposed in installer error")
 			}
 			ok := tc.name == "immediate" || tc.name == "delayed"

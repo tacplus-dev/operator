@@ -30,8 +30,10 @@ type kernelInstaller struct {
 	record func(context.Context, kernelReceipt) (string, error)
 	// initialize uses only the pinned bootstrap. verify independently checks
 	// the stopped disk against the expected cluster and marker, read-only.
+	// Return only VerifyInstallation stdout, with an error on any nonzero
+	// exit, incomplete read or uncertain detach.
 	initialize func(context.Context, kernelReceipt) error
-	verify     func(context.Context, kernelReceipt) (*protoKernel.KernelInstallation, error)
+	verify     func(context.Context, kernelReceipt) ([]byte, error)
 }
 
 // start requires the owner's successful fresh PVC Create, never a claim found
@@ -146,7 +148,14 @@ func (i kernelInstaller) resume(ctx context.Context, want kernelReceipt) error {
 	return establishKernelMarker(ctx, i.client.CoreV1(), want, i.owner,
 		func() error { return i.initialize(ctx, want) },
 		func() (kernelSnapshotIdentity, error) {
-			got, err := i.verify(ctx, want)
-			return kernelSnapshotIdentity{got.GetInstallationId(), got.GetVolumeId()}, err
+			output, err := i.verify(ctx, want)
+			if err != nil {
+				return kernelSnapshotIdentity{}, errors.New("stopped kernel verification failed")
+			}
+			got, err := protoKernel.KernelInstallationFromJSONStrict(output)
+			if err != nil || got == nil || protoKernel.ValidateKernelInstallation(got) != nil {
+				return kernelSnapshotIdentity{}, errors.New("invalid stopped kernel verification output")
+			}
+			return kernelSnapshotIdentity{got.GetInstallationId(), got.GetVolumeId()}, nil
 		})
 }
