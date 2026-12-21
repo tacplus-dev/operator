@@ -1,0 +1,351 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/tacplus-dev/operator/pkg/helm"
+	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
+)
+
+func TestCloudInstall(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	want := fixtureReceipt()
+	want.namespace = "tac-prod"
+	doc := stagedInstallerFixture(t, want, "")
+	uc, err := ParseUniConfig(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc.Services["kernel"] = "cluster_id: " + want.cluster + "\n"
+	source := mustUniConfigYAML(t, uc)
+	for _, scenario := range []string{"ok", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			ns := func(name, uid string) *corev1.Namespace {
+				return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}}
+			}
+			mode := storagev1.VolumeBindingWaitForFirstConsumer
+			reclaim := corev1.PersistentVolumeReclaimDelete
+			class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "zonal", UID: "sc"}, Provisioner: want.driver, VolumeBindingMode: &mode, ReclaimPolicy: &reclaim}
+			attached := scenario != "skip-attach"
+			driver := &storagev1.CSIDriver{ObjectMeta: metav1.ObjectMeta{Name: want.driver, UID: "csi-id"}, Spec: storagev1.CSIDriverSpec{AttachRequired: &attached}}
+			if scenario == "replaced-driver" {
+				driver.UID = "replacement"
+			}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}}
+			volume := corev1.UniqueVolumeName("kubernetes.io/csi/" + want.driver + "^" + want.handle)
+			if scenario == "in-use" {
+				node.Status.VolumesInUse = []corev1.UniqueVolumeName{volume}
+			}
+			if scenario == "on-node" {
+				node.Status.VolumesAttached = []corev1.AttachedVolume{{Name: volume}}
+			}
+			cl := fake.NewClientset(driver, node, ns("kube-system", "physical"), ns("owner", "owner-id"), ns(want.namespace, want.namespaceUID), class)
+			trusted := true
+			a := cloudInstall{client: cl, clusterUID: "physical", owner: "owner", ownerUID: "owner-id", projectID: "1", pipelineID: "2", class: class.Name, classUID: "sc", driverUID: "csi-id", target: kernelReceipt{cluster: want.cluster, namespace: want.namespace, namespaceUID: want.namespaceUID, installation: want.installation, driver: want.driver},
+				fence: func(context.Context) error {
+					if !trusted {
+						return errors.New("fence lost")
+					}
+					return nil
+				}}
+			a.retain = func(_ context.Context, uid string) error {
+				if uid != want.receiptUID || scenario == "lost-retain" {
+					return errors.New("receipt pin not retained")
+				}
+				return nil
+			}
+			switch scenario {
+			case "no-retain":
+				a.retain = nil
+			case "no-fence":
+				a.fence = nil
+			case "lost-fence":
+				trusted = false
+			case "tenant-owner", "reserved-owner":
+				a.owner = want.namespace + "-00000011"
+				if scenario == "reserved-owner" {
+					a.owner = "default"
+				}
+				if err := cl.Tracker().Add(ns(a.owner, a.ownerUID)); err != nil {
+					t.Fatal(err)
+				}
+			case "foreign-owner":
+				a.ownerUID = "other"
+			case "foreign-cluster":
+				a.clusterUID = "other"
+			case "existing-marker", "existing-receipt":
+				name, namespace := "kernel-installation", want.namespace
+				if scenario == "existing-receipt" {
+					name, namespace = "kernel-installation-receipt", "owner"
+				}
+				if err := cl.Tracker().Add(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cl.PrependReactor("create", "persistentvolumeclaims", func(ac ktesting.Action) (bool, runtime.Object, error) {
+				p := ac.(ktesting.CreateAction).GetObject().(*corev1.PersistentVolumeClaim)
+				if scenario != "no-claim-uid" {
+					p.UID = types.UID(want.claimUID)
+				}
+
+				return false, nil, nil
+			})
+			polls := 0
+			cl.PrependReactor("get", "persistentvolumeclaims", func(ac ktesting.Action) (bool, runtime.Object, error) {
+				obj, err := cl.Tracker().Get(ac.GetResource(), want.namespace, "data-kernel-0")
+				if err != nil {
+					return true, nil, err
+				}
+				p := obj.(*corev1.PersistentVolumeClaim)
+				if p.Status.Phase == "" {
+					polls++
+					if scenario != "ok" || polls > 1 {
+						p.Status.Phase = corev1.ClaimPending
+					}
+					if scenario == "claim-replaced" {
+						p.UID = "other"
+					}
+					if scenario == "claim-lost" {
+						p.Status.Phase = corev1.ClaimLost
+					}
+				} else if scenario == "pods" && p.Status.Phase == corev1.ClaimBound && polls > 0 {
+					p.Status.Phase = corev1.ClaimPending
+					polls = 0
+				}
+				return true, p, nil
+			})
+			cl.PrependReactor("create", "configmaps", func(ac ktesting.Action) (bool, runtime.Object, error) {
+				m := ac.(ktesting.CreateAction).GetObject().(*corev1.ConfigMap)
+				m.ResourceVersion = "1"
+				m.UID = types.UID(want.markerUID)
+				if m.Namespace == "owner" {
+					m.UID = types.UID(want.receiptUID)
+				}
+				return false, nil, nil
+			})
+			a.bind = func(ctx context.Context, r kernelReceipt) error {
+				pvc := cl.CoreV1().PersistentVolumeClaims(r.namespace)
+				p, err := pvc.Get(ctx, "data-kernel-0", metav1.GetOptions{})
+				if err != nil {
+					return err
+				}
+				_, pv := installationBinding()
+				pv.Spec.ClaimRef.Namespace = r.namespace
+				pv.Spec.StorageClassName = a.class
+				pv.Spec.PersistentVolumeReclaimPolicy = reclaim
+				if scenario == "retained" {
+					pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+				}
+				pv.Annotations = map[string]string{"pv.kubernetes.io/provisioned-by": r.driver}
+				pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{Driver: r.driver, VolumeHandle: want.handle}
+				if err := cl.Tracker().Add(pv); err != nil {
+					return err
+				}
+				if scenario == "attached" {
+					att := &storagev1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "busy"}}
+					att.Spec.Source.PersistentVolumeName = &pv.Name
+					if err := cl.Tracker().Add(att); err != nil {
+						return err
+					}
+				}
+				p.Spec.VolumeName = pv.Name
+				p.Status.Phase = corev1.ClaimBound
+				_, err = pvc.Update(ctx, p, metav1.UpdateOptions{})
+				return err
+			}
+			initialized := false
+			a.initialize = func(ctx context.Context, r kernelReceipt, b []byte) error {
+				initialized = true
+				if r != want || validateUniConfigForInstallation(b, true, &want) != nil {
+					t.Fatal("wrong staged binding")
+				}
+				if scenario == "stale-receipt" {
+					cm := cl.CoreV1().ConfigMaps("owner")
+					m, err := cm.Get(ctx, "kernel-installation-receipt", metav1.GetOptions{})
+					if err != nil {
+						return err
+					}
+					m.UID = "other"
+					_, err = cm.Update(ctx, m, metav1.UpdateOptions{})
+					return err
+				}
+				return nil
+			}
+			a.verify = func(context.Context, kernelReceipt, []byte) ([]byte, error) {
+				return fmt.Appendf(nil, `{"installation_id":%q,"volume_id":%q}`, want.installation, want.volumeUID), nil
+			}
+			input := source
+			if scenario == "prebound" {
+				input = doc
+			}
+			if scenario == "pods" || scenario == "oversized-log" || scenario == "lost-input" || scenario == "wrong-input" {
+				// The fake log endpoint returns "fake logs". All three pods must run and
+				// get cleaned up, but the marker must not advance on that output.
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				cl.PrependReactor("create", "secrets", func(ac ktesting.Action) (bool, runtime.Object, error) {
+					s := ac.(ktesting.CreateAction).GetObject().(*corev1.Secret)
+					cfg, err := protoKernel.ConfigFromBytes(s.Data["bootstrap.yaml"])
+					if err != nil || cfg.GetDiskDir() != helm.KernelDataMount+"/kernel" {
+						t.Fatal("offline bootstrap does not use serving disk directory")
+					}
+					s.UID = "temporary"
+					if scenario == "lost-input" || scenario == "wrong-input" {
+						if s.Name == "" {
+							t.Fatal("lost response leaves unpredictable Secret name")
+						}
+						copy := s.DeepCopy()
+						if scenario == "wrong-input" {
+							copy.Data["marker.json"] = []byte("different")
+						}
+						if err := cl.Tracker().Add(copy); err != nil {
+							t.Fatal(err)
+						}
+						return true, nil, context.DeadlineExceeded
+					}
+					return false, nil, nil
+				})
+				if scenario == "oversized-log" {
+					cl.PrependReactor("get", "pods", func(ac ktesting.Action) (bool, runtime.Object, error) {
+						if ac.GetSubresource() != "log" {
+							return false, nil, nil
+						}
+						opts := ac.(ktesting.GenericAction).GetValue().(*corev1.PodLogOptions)
+						if opts.LimitBytes == nil || *opts.LimitBytes != 64<<10 {
+							t.Fatal("unbounded verifier request")
+						}
+						// Valid JSON followed by whitespace must not pass at the byte limit.
+						raw := fmt.Appendf(nil, `{"installation_id":%q,"volume_id":%q}`, want.installation, want.volumeUID)
+						return true, &runtime.Unknown{Raw: append(raw, bytes.Repeat([]byte(" "), 64<<10-len(raw))...)}, nil
+					})
+				}
+				var phases []string
+				cl.PrependReactor("create", "pods", func(ac ktesting.Action) (bool, runtime.Object, error) {
+					p := ac.(ktesting.CreateAction).GetObject().(*corev1.Pod)
+					p.Name = p.GenerateName + "abc"
+					p.UID = types.UID(p.Name)
+					phases = append(phases, p.GenerateName)
+					p.Status.Phase = corev1.PodSucceeded
+					p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "offline", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}}}
+					if len(phases) == 1 {
+						claim, pv := installationBinding()
+						pv.Spec.ClaimRef.Namespace = want.namespace
+						pv.Spec.StorageClassName = a.class
+						pv.Spec.PersistentVolumeReclaimPolicy = reclaim
+						pv.Annotations = map[string]string{"pv.kubernetes.io/provisioned-by": want.driver}
+						pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{Driver: want.driver, VolumeHandle: want.handle}
+						if err := cl.Tracker().Add(pv); err != nil {
+							t.Fatal(err)
+						}
+						claim.Namespace = want.namespace
+						claim.Spec.StorageClassName = &a.class
+						if err := cl.Tracker().Update(corev1.SchemeGroupVersion.WithResource("persistentvolumeclaims"), claim, want.namespace); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return false, nil, nil
+				})
+				_, _, err := a.run(ctx, source)
+				if scenario == "lost-input" || scenario == "wrong-input" {
+					if err == nil || len(phases) != 1 {
+						t.Fatal("uncertain input must stop before initialization")
+					}
+					secrets, e := cl.CoreV1().Secrets(want.namespace).List(ctx, metav1.ListOptions{})
+					if e != nil || len(secrets.Items) != map[string]int{"wrong-input": 1, "lost-input": 0}[scenario] {
+						t.Fatal("incorrect ambiguous cleanup")
+					}
+					return
+				}
+				expected := "invalid stopped kernel verification output"
+				if scenario == "oversized-log" {
+					expected = "stopped kernel verification failed"
+				}
+				if err == nil || err.Error() != expected || fmt.Sprint(phases) != "[kernel-bind- kernel-initialize- kernel-verify-]" {
+					t.Fatalf("unexpected result %v %v", phases, err)
+				}
+				if err := a.check(ctx); err != nil {
+					t.Fatal(err)
+				}
+				secrets, err := cl.CoreV1().Secrets(want.namespace).List(ctx, metav1.ListOptions{})
+				if err != nil || len(secrets.Items) != 0 {
+					t.Fatal("leaked offline input")
+				}
+				return
+			}
+			bound, uid, err := a.start(ctx, input)
+			if scenario == "ok" {
+				if err != nil || uid != want.receiptUID || !initialized || validateUniConfigForInstallation(bound, true, &want) != nil {
+					t.Fatalf("install failed %v", err)
+				}
+				return
+			}
+			if err == nil || len(bound) != 0 || uid != "" || initialized != (scenario == "stale-receipt") {
+				t.Fatalf("unsafe result: %v init=%t", err, initialized)
+			}
+			if scenario != "claim-lost" && scenario != "claim-replaced" && scenario != "lost-retain" && scenario != "in-use" && scenario != "on-node" && scenario != "attached" && scenario != "retained" && scenario != "no-claim-uid" && scenario != "stale-receipt" {
+				for _, ac := range cl.Actions() {
+					if ac.GetVerb() == "create" {
+						t.Fatal("created before preflight")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCloudInstallPods(t *testing.T) {
+	image := "registry/kernel@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, phase := range []string{"bind", "initialize", "verify"} {
+		t.Run(phase, func(t *testing.T) {
+			secret := "bound-copy"
+			if phase == "bind" {
+				secret = ""
+			}
+			p := installPod("fleet", phase, image, secret)
+			c := p.Spec.Containers[0]
+			if p.Spec.RestartPolicy != corev1.RestartPolicyNever || p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken || len(p.Spec.Containers) != 1 || len(p.Spec.InitContainers) > 0 || c.Image != image || c.Command[0] != "java" {
+				t.Fatal("unexpected offline pod")
+			}
+			write := phase == "initialize"
+			claim := p.Spec.Volumes[0].PersistentVolumeClaim
+			if claim.ClaimName != "data-kernel-0" || claim.ReadOnly == write || phase != "bind" && c.VolumeMounts[0].ReadOnly == write {
+				t.Fatal("wrong storage access")
+			}
+			if write != (p.Spec.SecurityContext.FSGroup != nil) {
+				t.Fatal("only initializer may change ownership")
+			}
+			if phase == "bind" {
+				if len(c.VolumeMounts) != 0 || len(p.Spec.Volumes) != 1 || c.Command[1] != "-version" {
+					t.Fatal("binder must not receive private data")
+				}
+				return
+			}
+			if c.VolumeMounts[0].MountPath != "/app/data" || p.Spec.Volumes[1].Secret.SecretName != secret || !c.VolumeMounts[1].ReadOnly {
+				t.Fatal("missing read-only bootstrap and marker copy")
+			}
+			main := "com.github.tacplusdev.kernel.Main"
+			if phase == "verify" {
+				main = "com.github.tacplusdev.kernel.cluster.VerifyInstallation"
+			}
+			if c.Command[3] != main {
+				t.Fatal("wrong entrypoint")
+			}
+		})
+	}
+}

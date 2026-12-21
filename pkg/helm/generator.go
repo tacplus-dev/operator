@@ -1159,6 +1159,15 @@ func cloneTopology(t *protoOperator.Topology) *protoOperator.Topology {
 	}
 }
 
+// KernelDataMount is shared by offline installation and serving. Kernel
+// stores its own state in the kernel subdirectory of this volume.
+const KernelDataMount = "/app/data"
+
+// KernelImage resolves the same image for offline installation and serving.
+func (g *Generator) KernelImage(cfg *protoOperator.Config) string {
+	return g.imageRef(cfg, "kernel")
+}
+
 func (g *Generator) imageRef(cfg *protoOperator.Config, svc string) string {
 	return g.imageRefProj(cfg, svc, svc)
 }
@@ -1231,7 +1240,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// (seatrials, 2026-11-26: kernel's and eventbus's 2Gi claims waited for good
 	// while stratum's 5Gi bound). TestNoVolumeBelowHyperdiskMinimum holds it.
 	svcs := []serviceSpec{
-		{Name: "kernel", Replicas: topo.KernelNodes, Image: g.imageRef(cfg, "kernel"), HasGRPC: true, HasPVC: true, Storage: "4Gi", HasHazelcast: true, ListenPort: 5000, IsStatefulSet: true, OrderedReady: true, KernelBootstrap: true, ConfigHasKeyMaterial: true,
+		{Name: "kernel", Replicas: topo.KernelNodes, Image: g.KernelImage(cfg), DataMountPath: KernelDataMount, HasGRPC: true, HasPVC: true, Storage: "4Gi", HasHazelcast: true, ListenPort: 5000, IsStatefulSet: true, OrderedReady: true, KernelBootstrap: true, ConfigHasKeyMaterial: true,
 			// kernel's peers dial its member port at its pod's stable DNS name
 			// (tacplus-dev/kernel#42).
 			NamedPorts:                   []namedPort{{Name: "member", Port: KernelMemberPort(g.kernel)}},
