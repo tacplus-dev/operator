@@ -132,7 +132,7 @@ func TestStoppedKernelHandoff(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			run := func() error { return establishKernelMarker(ctx, cl.CoreV1(), expected, owner, read) }
+			run := func() error { return establishKernelMarker(ctx, cl.CoreV1(), expected, owner, nil, read) }
 			err := run()
 			if tc == "ok" || tc == "commit-unknown" {
 				if (err != nil) != (tc == "commit-unknown") || seq != "FRFW" {

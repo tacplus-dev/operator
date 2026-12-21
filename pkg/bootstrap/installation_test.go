@@ -48,7 +48,7 @@ func TestFreshKernelInstallationWriter(t *testing.T) {
 				a.DeletionTimestamp = &ts
 			}
 			c := fake.NewClientset(a, b).CoreV1()
-			if _, err := initializeKernelMarker(ctx, c, "fleet", id, "new-claim"); err == nil {
+			if _, err := initializeKernelMarker(ctx, c, fixtureReceipt()); err == nil {
 				t.Fatal("initialized on an unsafe binding")
 			}
 		})
@@ -61,13 +61,15 @@ func TestFreshKernelInstallationWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func(id, uid string) error {
-		_, err := initializeKernelMarker(ctx, client, "fleet", id, uid)
+		want := fixtureReceipt()
+		want.installation, want.claimUID = id, uid
+		_, err := initializeKernelMarker(ctx, client, want)
 		return err
 	}
 	if write(id, "previous") == nil || write("bad", "new-claim") == nil {
 		t.Fatal("adopted existing volume or invalid installation")
 	}
-	if markerUID, err := initializeKernelMarker(ctx, client, "fleet", id, "new-claim"); err != nil || markerUID != "issued-by-create" {
+	if markerUID, err := initializeKernelMarker(ctx, client, fixtureReceipt()); err != nil || markerUID != "issued-by-create" {
 		t.Fatalf("expected marker Create UID, got %q %v", markerUID, err)
 	}
 	if write(id, "new-claim") == nil {
@@ -110,7 +112,7 @@ func TestKernelInstallationTransitions(t *testing.T) {
 		a := claim.DeepCopy()
 		a.Status.Phase = corev1.ClaimPending
 		cl := fake.NewClientset(a, pv)
-		_, err := initializeKernelMarker(ctx, cl.CoreV1(), "fleet", id, "new-claim")
+		_, err := initializeKernelMarker(ctx, cl.CoreV1(), fixtureReceipt())
 		if !errors.Is(err, errAwaitKernelBinding) {
 			t.Fatalf("mid-bind claim: %v", err)
 		}
@@ -125,7 +127,7 @@ func TestKernelInstallationTransitions(t *testing.T) {
 		a.Status.Phase = corev1.ClaimPending
 		a.Spec.VolumeName = ""
 		client := fake.NewClientset(a).CoreV1()
-		_, err := initializeKernelMarker(ctx, client, "fleet", id, "new-claim")
+		_, err := initializeKernelMarker(ctx, client, fixtureReceipt())
 		if !errors.Is(err, errAwaitKernelBinding) {
 			t.Fatalf("pending claim: %v", err)
 		}
@@ -168,7 +170,7 @@ func TestKernelInstallationTransitions(t *testing.T) {
 				m.Data["other"] = "unexpected"
 			}
 			cl := fake.NewClientset(a, b, m)
-			if err := establishKernelMarker(ctx, cl.CoreV1(), fixtureReceipt(), func() (kernelReceipt, error) { return fixtureReceipt(), nil }, func() (kernelSnapshotIdentity, error) { return p, nil }); err == nil || errors.Is(err, errAwaitKernelBinding) {
+			if err := establishKernelMarker(ctx, cl.CoreV1(), fixtureReceipt(), func() (kernelReceipt, error) { return fixtureReceipt(), nil }, nil, func() (kernelSnapshotIdentity, error) { return p, nil }); err == nil || errors.Is(err, errAwaitKernelBinding) {
 				t.Fatal("unsafe transition")
 			}
 			for _, action := range cl.Actions() {
@@ -189,14 +191,14 @@ func TestKernelInstallationTransitions(t *testing.T) {
 			}
 			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, errors.New("changed"))
 		})
-		if err := establishKernelMarker(ctx, cl.CoreV1(), fixtureReceipt(), func() (kernelReceipt, error) { return fixtureReceipt(), nil }, func() (kernelSnapshotIdentity, error) { return proof, nil }); !apierrors.IsConflict(err) || calls != 1 {
+		if err := establishKernelMarker(ctx, cl.CoreV1(), fixtureReceipt(), func() (kernelReceipt, error) { return fixtureReceipt(), nil }, nil, func() (kernelSnapshotIdentity, error) { return proof, nil }); !apierrors.IsConflict(err) || calls != 1 {
 			t.Fatalf("expected one conflict, got %v in %d calls", err, calls)
 		}
 	})
 	t.Run("resume-and-retry-after-success", func(t *testing.T) {
 		cl := fake.NewClientset(claim, pv, marker)
 		for i := 0; i < 2; i++ {
-			if err := establishKernelMarker(ctx, cl.CoreV1(), fixtureReceipt(), func() (kernelReceipt, error) { return fixtureReceipt(), nil }, func() (kernelSnapshotIdentity, error) { return proof, nil }); err != nil {
+			if err := establishKernelMarker(ctx, cl.CoreV1(), fixtureReceipt(), func() (kernelReceipt, error) { return fixtureReceipt(), nil }, nil, func() (kernelSnapshotIdentity, error) { return proof, nil }); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -260,13 +262,13 @@ func TestInstallerRefusesChangedWriteResponse(t *testing.T) {
 					return true, cm, nil
 				})
 				if verb == "create" {
-					uid, err := initializeKernelMarker(t.Context(), cl.CoreV1(), expected.namespace, expected.installation, expected.claimUID)
+					uid, err := initializeKernelMarker(t.Context(), cl.CoreV1(), expected)
 					if uid != "" || err == nil {
 						t.Fatalf("accepted unverifiable creation %q", uid)
 					}
 				} else {
 					err := establishKernelMarker(t.Context(), cl.CoreV1(), expected,
-						func() (kernelReceipt, error) { return expected, nil },
+						func() (kernelReceipt, error) { return expected, nil }, nil,
 						func() (kernelSnapshotIdentity, error) {
 							return kernelSnapshotIdentity{expected.installation, expected.volumeUID}, nil
 						})
