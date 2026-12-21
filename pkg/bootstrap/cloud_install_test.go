@@ -9,11 +9,18 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/tacplus-dev/operator/pkg/helm"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chartutil"
+	kubefake "helm.sh/helm/v3/pkg/kube/fake"
+	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage"
+	helmdriver "helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestCloudInstall(t *testing.T) {
@@ -34,7 +42,7 @@ func TestCloudInstall(t *testing.T) {
 	}
 	uc.Services["kernel"] = "cluster_id: " + want.cluster + "\n"
 	source := mustUniConfigYAML(t, uc)
-	for _, scenario := range []string{"ok", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
+	for _, scenario := range []string{"ok", "prior-history", "reverted-marker", "rejected-input", "edge-missing", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			ns := func(name, uid string) *corev1.Namespace {
@@ -298,7 +306,48 @@ func TestCloudInstall(t *testing.T) {
 				}
 				return
 			}
+			cfg := &action.Configuration{Releases: storage.Init(helmdriver.NewMemory()), KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}, Log: func(string, ...interface{}) {}, Capabilities: chartutil.DefaultCapabilities}
+			cl.PrependReactor("create", "secrets", func(ac ktesting.Action) (bool, runtime.Object, error) {
+				obj := ac.(ktesting.CreateAction).GetObject().(*corev1.Secret)
+				if scenario == "rejected-input" {
+					return true, nil, errors.New("refused")
+				}
+				obj.UID = "fresh-input"
+				return false, nil, nil
+			})
+			a.fleet = &fleetInstaller{cfg: cfg, reader: crfake.NewClientBuilder().Build()}
+			switch scenario {
+			case "prior-history":
+				if err := cfg.Releases.Create(&release.Release{Name: "schematic", Namespace: want.namespace, Version: 35, Info: &release.Info{Status: release.StatusDeployed}}); err != nil {
+					t.Fatal(err)
+				}
+			case "reverted-marker":
+				cl.PrependReactor("update", "configmaps", func(ac ktesting.Action) (bool, runtime.Object, error) {
+					// A successful CAS response without a matching persisted establishment.
+					return true, ac.(ktesting.UpdateAction).GetObject(), nil
+				})
+			case "edge-missing":
+				a.fleet.edgeUID = "retained"
+			}
 			bound, uid, err := a.start(ctx, input)
+			if scenario == "prior-history" || scenario == "rejected-input" || scenario == "reverted-marker" || scenario == "edge-missing" {
+				if err == nil || !initialized || len(bound) != 0 || uid != "" {
+					t.Fatalf("unsafe handoff %v", err)
+				}
+				secrets, err := cl.CoreV1().Secrets(want.namespace).List(ctx, metav1.ListOptions{})
+				if err != nil || len(secrets.Items) != 0 {
+					t.Fatal("wrote credentials on refusal")
+				}
+				rev, histErr := cfg.Releases.Last("schematic")
+				if scenario == "prior-history" {
+					if histErr != nil || rev.Version != 35 {
+						t.Fatal("prior history changed")
+					}
+				} else if !errors.Is(histErr, helmdriver.ErrReleaseNotFound) {
+					t.Fatal("unexpected release")
+				}
+				return
+			}
 			if scenario == "interrupted" {
 				if !errors.Is(err, interrupted) || len(bound) != 0 || uid != "" {
 					t.Fatalf("unexpected interrupted install result: %v", err)
@@ -310,6 +359,10 @@ func TestCloudInstall(t *testing.T) {
 				return
 			}
 			if scenario == "ok" {
+				rev, histErr := cfg.Releases.Last("schematic")
+				if histErr != nil || rev.Namespace != want.namespace || rev.Chart.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" {
+					t.Fatalf("expected protected fleet-only installation: %v", histErr)
+				}
 				if err != nil || uid != want.receiptUID || !initialized || validateUniConfigForInstallation(bound, true, &want) != nil {
 					t.Fatalf("install failed %v", err)
 				}

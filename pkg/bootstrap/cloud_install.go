@@ -39,6 +39,7 @@ const cloudReceiptName = "kernel-installation-receipt"
 // prove provider disk identity. No CLI is registered until the fence and
 // protected handoff are available.
 type cloudInstall struct {
+	fleet                                                                          *fleetInstaller
 	client                                                                         kubernetes.Interface
 	clusterUID, owner, ownerUID, projectID, pipelineID, class, classUID, driverUID string
 	target                                                                         kernelReceipt
@@ -320,6 +321,11 @@ func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string,
 	i.verify = func(ctx context.Context, r kernelReceipt) ([]byte, error) { return a.verify(ctx, r, bytes.Clone(doc)) }
 	if err := i.start(ctx, current); err != nil {
 		return nil, "", err
+	}
+	if a.fleet != nil {
+		if err := a.installBound(ctx, current, doc, i.owner); err != nil {
+			return nil, "", err
+		}
 	}
 	return doc, current.receiptUID, nil
 }
