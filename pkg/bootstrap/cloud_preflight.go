@@ -22,7 +22,7 @@ import (
 // ask about the job's own rights and never persist resources. This snapshot
 // cannot authorize installation or replace continuous fencing.
 func (a cloudInstall) preflight(ctx context.Context, meta metadata.Interface) error {
-	if !a.validTarget() || meta == nil {
+	if a.client == nil || !a.validTarget() || meta == nil {
 		return errors.New("missing or conflicting installation target")
 	}
 	if err := a.checkTarget(ctx, true); err != nil {

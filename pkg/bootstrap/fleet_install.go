@@ -42,12 +42,50 @@ type fleetInstaller struct {
 	edgeUID types.UID
 }
 
+// FreshFleetTarget binds a single protected installation to independently
+// pinned infrastructure. ClusterID is logical, ClusterUID identifies kube-system.
+type FreshFleetTarget struct {
+	ProjectID, PipelineID                                      string
+	ClusterID, ClusterUID, InstallationID                      string
+	Namespace, NamespaceUID, OwnerNamespace, OwnerNamespaceUID string
+	StorageClass, StorageClassUID, Driver, DriverUID           string
+	PreservedEdgeUID                                           types.UID
+}
+
+// FreshFleetAuthority is supplied by the independent installation supervisor.
+type FreshFleetAuthority struct {
+	Fence      func(context.Context) error
+	Retain     func(ctx context.Context, receiptUID, configSHA256 string) error
+	BeforeHelm func(ctx context.Context, receiptUID, configSHA256 string) error
+}
+
+// InstallFreshFleet is for the protected supervisor, never a CLI command.
+// The supervisor must maintain exclusive control and traffic fencing even
+// after failure. Retain must durably confirm the receipt before initialization.
+// BeforeHelm authorizes the admission transition after marker verification.
+// Both receive the same receipt UID and lowercase hex SHA256 of the bound document.
+// A failed transition requires owner reconciliation under continued exclusion.
+// Return the sensitive document and receipt UID only on verified success.
+func InstallFreshFleet(ctx context.Context, config *rest.Config, source []byte, target FreshFleetTarget,
+	auth FreshFleetAuthority,
+) ([]byte, string, error) {
+	a := cloudInstall{
+		clusterUID: target.ClusterUID, owner: target.OwnerNamespace, ownerUID: target.OwnerNamespaceUID,
+		projectID: target.ProjectID, pipelineID: target.PipelineID, class: target.StorageClass,
+		classUID: target.StorageClassUID, driverUID: target.DriverUID,
+		target: kernelReceipt{cluster: target.ClusterID, namespace: target.Namespace, namespaceUID: target.NamespaceUID,
+			installation: target.InstallationID, driver: target.Driver},
+		fence: auth.Fence, retain: auth.Retain, beforeHelm: auth.BeforeHelm,
+	}
+	return a.installFleet(ctx, config, source, target.PreservedEdgeUID)
+}
+
 // installFleet is for the protected supervisor only. It holds the continuous
 // fence through the entire operation, including uncertain Helm writes. No CLI
 // switch or observation can substitute for that authority. Never upgrade,
 // roll back or uninstall an existing release here.
 func (a cloudInstall) installFleet(ctx context.Context, config *rest.Config, source []byte, edgeUID types.UID) ([]byte, string, error) {
-	if _, ok := ctx.Deadline(); !ok || config == nil || ctx.Err() != nil || a.fence == nil || a.retain == nil || a.fence(ctx) != nil {
+	if _, ok := ctx.Deadline(); !ok || !a.validFreshTarget() || config == nil || ctx.Err() != nil || a.fence == nil || a.retain == nil || a.beforeHelm == nil || a.fence(ctx) != nil {
 		return nil, "", errors.New("missing protected installation authority")
 	}
 	var err error
@@ -153,6 +191,10 @@ func (a cloudInstall) installBound(ctx context.Context, r kernelReceipt, doc []b
 		if _, err := secrets.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			return errors.New("expected absent service input")
 		}
+	}
+	if a.beforeHelm == nil || check() != nil ||
+		a.beforeHelm(ctx, r.receiptUID, configDigest(doc)) != nil || check() != nil {
+		return errors.New("fresh fleet admission transition unconfirmed")
 	}
 	for name, data := range staged.secrets {
 		if err := check(); err != nil {
