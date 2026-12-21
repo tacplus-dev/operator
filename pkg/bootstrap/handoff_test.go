@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -135,10 +136,14 @@ func TestStoppedKernelHandoff(t *testing.T) {
 			run := func() error { return establishKernelMarker(ctx, cl.CoreV1(), expected, owner, nil, read) }
 			err := run()
 			if tc == "ok" || tc == "commit-unknown" {
-				if (err != nil) != (tc == "commit-unknown") || seq != "FRFW" {
+				first := "FFRFW"
+				if tc == "ok" {
+					first += "F"
+				}
+				if (err != nil) != (tc == "commit-unknown") || seq != first {
 					t.Fatalf("first attempt %v %q", err, seq)
 				}
-				if err := run(); err != nil || seq != "FRFWFRF" {
+				if err := run(); err != nil || seq != first+"FFRF" {
 					t.Fatalf("retry %v %q", err, seq)
 				}
 				return
@@ -146,13 +151,98 @@ func TestStoppedKernelHandoff(t *testing.T) {
 			if err == nil || strings.Contains(seq, "W") {
 				t.Fatalf("unsafe handoff %v %q", err, seq)
 			}
-			if (tc == "pending-replaced" && seq != "FRFC") || (tc == "established-changed" && seq != "FRF") {
+			if (tc == "pending-replaced" && seq != "FFRFC") || (tc == "established-changed" && seq != "FFR") {
 				t.Fatalf("missing marker recheck %q", seq)
 			}
 			switch tc {
 			case "changed-marker", "changed-volume", "no-owner", "changed-cluster", "changed-namespace", "missing-receipt":
 				if seq != "F" {
 					t.Fatalf("mounted before owner and binding checks %q", seq)
+				}
+			}
+		})
+	}
+}
+
+// Interrupt a restart at a read or promotion boundary. The old receipt
+// must never authorize the next mount, promotion or successful handoff.
+func TestKernelResumeRevalidatesOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, steps string
+	}{
+		{"lost-before-init", "initializing", ""},
+		{"replaced-before-init", "initializing", ""},
+		{"claim-replaced", "initializing", ""},
+		{"volume-replaced", "initializing", "I"},
+		{"lost-before-verification", "initializing", "I"},
+		{"lost-before-promotion", "initializing", "IV"},
+		{"lost-at-promotion", "initializing", "IVP"},
+		{"lost-on-restart", "established", "V"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			want := fixtureReceipt()
+			actual := want
+			claim, pv := installationBinding()
+			pv.Spec.CSI = &corev1.CSIPersistentVolumeSource{Driver: want.driver, VolumeHandle: want.handle}
+			raw, _ := markerDocument(want.installation, want.volumeUID, tc.phase)
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kernel-installation", Namespace: "fleet", UID: "marker", ResourceVersion: "15"}, Data: map[string]string{"marker.json": raw}}
+			cl := fake.NewClientset(claim, pv, cm)
+			var lost error
+			steps := ""
+			interrupt := func() { lost = errors.New("lost installer ownership") }
+			cl.PrependReactor("get", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+				switch {
+				case tc.name == "replaced-before-init" && steps == "":
+					actual.receiptUID = "replacement"
+				case tc.name == "claim-replaced" && steps == "":
+					replacement := claim.DeepCopy()
+					replacement.UID = "other-claim"
+					if err := cl.Tracker().Update(corev1.SchemeGroupVersion.WithResource("persistentvolumeclaims"), replacement, want.namespace); err != nil {
+						t.Fatal(err)
+					}
+				case tc.name == "volume-replaced" && steps == "I":
+					replacement := pv.DeepCopy()
+					replacement.UID = "a293cc5f-4d25-4a1c-8e72-eebd672ad181"
+					if err := cl.Tracker().Update(corev1.SchemeGroupVersion.WithResource("persistentvolumes"), replacement, ""); err != nil {
+						t.Fatal(err)
+					}
+				case tc.name == "lost-before-init" && steps == "",
+					tc.name == "lost-before-verification" && steps == "I",
+					tc.name == "lost-on-restart" && steps == "V":
+					interrupt()
+				}
+				return false, nil, nil
+			})
+			cl.PrependReactor("get", "persistentvolumes", func(ktesting.Action) (bool, runtime.Object, error) {
+				if tc.name == "lost-before-promotion" && steps == "IV" {
+					interrupt()
+				}
+				return false, nil, nil
+			})
+			cl.PrependReactor("update", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+				steps += "P"
+				if tc.name == "lost-at-promotion" {
+					interrupt()
+				}
+				return false, nil, nil
+			})
+			installer := kernelInstaller{
+				client:     cl,
+				owner:      func() (kernelReceipt, error) { return actual, lost },
+				initialize: func(context.Context, kernelReceipt) error { steps += "I"; return nil },
+				verify: func(context.Context, kernelReceipt) ([]byte, error) {
+					steps += "V"
+					return protoKernel.KernelInstallationToJSON(&protoKernel.KernelInstallation{InstallationId: want.installation, VolumeId: want.volumeUID})
+				},
+			}
+			if err := installer.resume(ctx, want); err == nil || steps != tc.steps {
+				t.Fatalf("restart returned %v after %q, expected refusal after %q", err, steps, tc.steps)
+			}
+			if tc.name == "lost-at-promotion" {
+				lost = nil
+				if err := installer.resume(ctx, want); err != nil || steps != "IVPV" {
+					t.Fatalf("committed marker restart %v after %q", err, steps)
 				}
 			}
 		})

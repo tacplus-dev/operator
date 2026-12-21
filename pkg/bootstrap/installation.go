@@ -143,7 +143,7 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 	if owner == nil || read == nil || want.receiptUID == "" || want.cluster == "" || want.namespaceUID == "" || want.markerUID == "" || !validInstallationID(want.volumeUID) {
 		return errors.New("missing installation owner or evidence")
 	}
-	check := func() error {
+	checkOwner := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -153,6 +153,14 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 		}
 		if actual != want {
 			return errors.New("installation receipt changed")
+		}
+		return ctx.Err()
+	}
+	// Storage and marker reads can outlive an ownership change. Finish
+	// each check with the independent owner before proceeding.
+	checkBinding := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		pv, err := kernelVolume(ctx, c, want.namespace, want.installation, want.claimUID)
 		if errors.Is(err, errAwaitKernelBinding) {
@@ -164,9 +172,9 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 		if !want.matches(pv) {
 			return errors.New("kernel storage does not match owner receipt")
 		}
-		return ctx.Err()
+		return checkOwner()
 	}
-	if err := check(); err != nil {
+	if err := checkOwner(); err != nil {
 		return err
 	}
 	markers := c.ConfigMaps(want.namespace)
@@ -189,6 +197,9 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 	if raw != pending && raw != established {
 		return errors.New("unexpected installation document")
 	}
+	if err := checkBinding(); err != nil {
+		return err
+	}
 	unchanged := func() error {
 		current, err := markers.Get(ctx, "kernel-installation", metav1.GetOptions{})
 		if err != nil {
@@ -197,15 +208,12 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 		if !validMarkerObject(current, want.namespace) || current.UID != cm.UID || current.ResourceVersion != cm.ResourceVersion || current.Data["marker.json"] != raw {
 			return errors.New("kernel installation marker changed")
 		}
-		return ctx.Err()
+		return checkBinding()
 	}
 	// A nil initializer permits only offline verification of an already stopped
 	// disk. Never initialize an established installation, even after a lost CAS.
 	if raw == pending && initialize != nil {
 		if err := initialize(); err != nil {
-			return err
-		}
-		if err := check(); err != nil {
 			return err
 		}
 		if err := unchanged(); err != nil {
@@ -219,11 +227,11 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 	if snapshot.installationID != want.installation || snapshot.volumeID != want.volumeUID {
 		return errors.New("stopped kernel binding mismatch")
 	}
-	if err := check(); err != nil {
-		return err
-	}
 	if raw == established {
 		return unchanged()
+	}
+	if err := checkBinding(); err != nil {
+		return err
 	}
 	// An uncertain write requires fresh evidence, never an automatic retry.
 	cm.Data["marker.json"] = established
@@ -234,5 +242,7 @@ func establishKernelMarker(ctx context.Context, c typed.CoreV1Interface, want ke
 	if !validMarkerObject(updated, want.namespace) || string(updated.UID) != want.markerUID || updated.Data["marker.json"] != established {
 		return errors.New("missing or changed marker after promotion")
 	}
-	return ctx.Err()
+	// A successful write can race owner loss. On doubt, return for
+	// reconciliation. A retry verifies the established disk without init.
+	return checkBinding()
 }
