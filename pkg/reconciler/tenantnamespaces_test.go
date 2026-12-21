@@ -472,7 +472,28 @@ func TestTenantNamespaceReadyRequiresObservedGeneration(t *testing.T) {
 	cl := tenantNamespaceTestClient(t, nil, &created, tn)
 	r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
 	r.tenantNamespaceTimeout = 50 * time.Millisecond
-	if err := r.waitTenantNamespacesReady(context.Background(), "tac-prod", map[string]string{tn.Name: "alpha"}); err == nil {
+	if err := r.waitTenantNamespacesReady(context.Background(), tenantNamespaceTestConfig(), map[string]string{tn.Name: "alpha"}); err == nil {
 		t.Fatal("accepted readiness from an older tenant generation")
+	}
+}
+
+func TestTenantNamespaceReadyRequiresExpectedTarget(t *testing.T) {
+	for _, tc := range []struct{ name, specTid, child string }{
+		{"same ID in another fleet", "a1b2c3d4", "tac-other-a1b2c3d4"},
+		{"missing namespace", "a1b2c3d4", ""},
+		{"another tenant's request", "b1c2d3e4", "tac-prod-a1b2c3d4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tn := existingTenantNamespace("acme", "a1b2c3d4")
+			tn.Spec.Tid = tc.specTid
+			tn.Status.Namespace = tc.child
+			var created []string
+			cl := tenantNamespaceTestClient(t, nil, &created, tn)
+			r := tenantNamespaceTestReconciler(cl, tenantNamespaceTestConfig())
+			r.tenantNamespaceTimeout = 50 * time.Millisecond
+			if err := r.waitTenantNamespacesReady(context.Background(), tenantNamespaceTestConfig(), map[string]string{tn.Name: "acme"}); err == nil || !strings.Contains(err.Error(), "unexpected target") {
+				t.Fatalf("expected refusal of the reported target, got %v", err)
+			}
+		})
 	}
 }
