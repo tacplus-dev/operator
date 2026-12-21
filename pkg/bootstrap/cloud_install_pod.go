@@ -21,6 +21,7 @@ import (
 )
 
 func installPod(ns, phase, image, secret string) *corev1.Pod {
+	arch := helm.ArchToleration()
 	write := phase == "initialize"
 	c := corev1.Container{Name: "offline", Image: image, Command: []string{"java", "-version"},
 		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
@@ -28,6 +29,7 @@ func installPod(ns, phase, image, secret string) *corev1.Pod {
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{GenerateName: "kernel-" + phase + "-", Namespace: ns},
 		Spec: corev1.PodSpec{AutomountServiceAccountToken: ptr.To(false), RestartPolicy: corev1.RestartPolicyNever,
 			ActiveDeadlineSeconds: ptr.To(int64(180)),
+			Tolerations:           []corev1.Toleration{{Key: arch.Key, Operator: corev1.TolerationOperator(arch.Operator), Value: arch.Value, Effect: corev1.TaintEffect(arch.Effect)}},
 			SecurityContext:       &corev1.PodSecurityContext{RunAsUser: ptr.To(int64(65532)), RunAsNonRoot: ptr.To(true), SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			Volumes:               []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-kernel-0", ReadOnly: !write}}}}}}
 	if phase == "bind" {

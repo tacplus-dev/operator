@@ -760,7 +760,7 @@ type Scheduling struct {
 	NodeSelector map[string]string
 }
 
-// archToleration is the toleration every workload needs to land on an Arm
+// ArchToleration returns the toleration every workload needs to land on an Arm
 // node.
 //
 // The whole fleet is arm64 by design (control/GKE.md: t2a Spot nodes), and GKE
@@ -772,7 +772,9 @@ type Scheduling struct {
 // one carried the taint, and 14 of 15 pods went Pending with "1 node(s) had
 // untolerated taint(s)" while the node sat at 25% CPU. The one pod that kept
 // running was cert-manager's acme-solver, which ships this toleration itself.
-var archToleration = Toleration{Key: "kubernetes.io/arch", Operator: "Equal", Value: "arm64", Effect: "NoSchedule"}
+func ArchToleration() Toleration {
+	return Toleration{Key: "kubernetes.io/arch", Operator: "Equal", Value: "arm64", Effect: "NoSchedule"}
+}
 
 // nodePoolFor is the pool svc is placed on (see NodePoolLabel): none without
 // pools, else the tenant pool for a tenant instance and the core pool for
@@ -791,7 +793,7 @@ func nodePoolFor(svc serviceSpec, nodePools bool) string {
 // pool (svc.NodePool), a selector for it, and on the tenant pool a toleration
 // of that pool's taint too.
 func workloadScheduling(svc serviceSpec) Scheduling {
-	s := Scheduling{Tolerations: []Toleration{archToleration}}
+	s := Scheduling{Tolerations: []Toleration{ArchToleration()}}
 	if svc.NodePool == "" {
 		return s
 	}
