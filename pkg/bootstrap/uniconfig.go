@@ -1019,6 +1019,10 @@ func validateUniConfigStartup(data []byte, inPod bool) error {
 }
 
 func validateUniConfigForInstallation(data []byte, inPod bool, want *kernelReceipt) error {
+	return stageUniConfig(data, inPod, want, nil)
+}
+
+func stageUniConfig(data []byte, inPod bool, want *kernelReceipt, out *freshRelease) error {
 	uc, err := ParseUniConfig(data)
 	if err != nil {
 		return err
@@ -1064,7 +1068,8 @@ func validateUniConfigForInstallation(data []byte, inPod bool, want *kernelRecei
 	if err != nil {
 		return err
 	}
-	g = g.WithKernelConfig(dc.Kernel).WithServiceSecrets(helm.ServiceSecretsFor(cfg, uc.GetSecrets()))
+	inputs := helm.ServiceSecretsFor(cfg, uc.GetSecrets())
+	g = g.WithKernelConfig(dc.Kernel).WithServiceSecrets(inputs)
 	charts, err := g.Generate(cfg, 0, false)
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)
@@ -1079,7 +1084,13 @@ func validateUniConfigForInstallation(data []byte, inPod bool, want *kernelRecei
 	if err != nil {
 		return err
 	}
-	return checkImagePins(charts, want.namespace, values)
+	if err := checkImagePins(charts, want.namespace, values); err != nil {
+		return err
+	}
+	if out != nil {
+		*out = freshRelease{charts: charts, values: values, secrets: inputs}
+	}
+	return nil
 }
 
 func checkImagePins(charts *helm.Charts, namespace string, values map[string]any) error {
