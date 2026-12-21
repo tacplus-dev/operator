@@ -234,6 +234,15 @@ func runGenerate(dir string, cfg *protoOperator.Config, log *zap.Logger) error {
 		return fmt.Errorf("reading pinned-tenant services from registry: %w", err)
 	}
 	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, tenantOwned, pinnedTenant)
+	// Chart-only runs may have no Kernel source. If supplied, use the same
+	// binding and member port as the deployment path.
+	if _, err := os.Lstat(filepath.Join(dir, "services", "kernel.yaml")); !os.IsNotExist(err) {
+		kernel, err := BuildKernelConfigProto(dir)
+		if err != nil {
+			return err
+		}
+		g = g.WithKernelConfig(kernel)
+	}
 	inputs, err := expandedServiceSecrets(dir, cfg)
 	if err != nil {
 		return err

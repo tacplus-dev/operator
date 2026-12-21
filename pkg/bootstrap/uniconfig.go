@@ -528,6 +528,9 @@ func checkUniConfig(uc *protoOperatorV1.UniConfig, applied bool) error {
 			return fmt.Errorf("uni-config: unknown field(s): %s", strings.Join(unknown, ", "))
 		}
 		if name == "kernel" {
+			if err := checkKernelInstallation(tree); err != nil {
+				return fmt.Errorf("uni-config: %w", err)
+			}
 			var kernel KernelSourceConfig
 			if err := yaml.Unmarshal([]byte(raw), &kernel); err != nil {
 				return fmt.Errorf("uni-config: %s: a value does not have its field's type", p)

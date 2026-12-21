@@ -37,6 +37,9 @@ type KernelSourceConfig struct {
 	// ClusterID is set once per installation and shared by all kernel nodes.
 	ClusterID string `yaml:"cluster_id,omitempty"`
 
+	// Installation comes from the installer receipt. The mounted marker owns the phase.
+	Installation *SourceKernelInstallation `yaml:"installation,omitempty"`
+
 	// Token exchanger settings.
 	KeyRotationIntervalSeconds int64 `yaml:"key_rotation_interval_seconds,omitempty"`
 	DefaultTokenExpirySeconds  int64 `yaml:"default_token_expiry_seconds,omitempty"`
@@ -57,6 +60,12 @@ type KernelSourceConfig struct {
 	// Without this field the loader dropped a deployment's trace_roles and
 	// every rewrite of kernel.yaml stripped it (tacplus-dev/tacplus#1169).
 	TraceRoles *SourceTraceRoles `yaml:"trace_roles,omitempty"`
+}
+
+// SourceKernelInstallation is kernel.KernelInstallation in the source format.
+type SourceKernelInstallation struct {
+	InstallationID string `yaml:"installation_id"`
+	VolumeID       string `yaml:"volume_id"`
 }
 
 // SourceTraceRoles is kernel.TraceRoles in the source format.
@@ -126,11 +135,33 @@ type SourceTokenEntitlements struct {
 	PrincipalScope string   `yaml:"principal_scope,omitempty"`
 }
 
+// Check the mapping before typed decoding, which treats explicit null as omission.
+func checkKernelInstallation(tree map[string]any) error {
+	raw, present := tree["installation"]
+	if !present {
+		return nil
+	}
+	binding, _ := raw.(map[string]any)
+	id, _ := binding["installation_id"].(string)
+	volume, _ := binding["volume_id"].(string)
+	if len(binding) != 2 || !validInstallationID(id) || !validInstallationID(volume) {
+		return fmt.Errorf("services.kernel.installation requires installation_id and volume_id as canonical lowercase nonzero UUIDs")
+	}
+	return nil
+}
+
 // LoadKernelSourceConfig reads and parses the combined kernel.yaml source file.
 func LoadKernelSourceConfig(path string) (*KernelSourceConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading kernel config %q: %w", path, err)
+	}
+	var tree map[string]any
+	if err := yaml.Unmarshal(data, &tree); err != nil {
+		return nil, fmt.Errorf("parsing kernel config: %w", err)
+	}
+	if err := checkKernelInstallation(tree); err != nil {
+		return nil, err
 	}
 	var cfg KernelSourceConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
@@ -660,6 +691,12 @@ func buildKernelConfigProto(cfgDir string, recordTenants []string, recordTids ma
 			Level:       protoLogger.Level_LEVEL_DEBUG,
 			OutputPaths: []string{"stdout"},
 		},
+	}
+	if binding := kernelCfg.Installation; binding != nil {
+		kernelConfig.Installation = &protoKernel.KernelInstallation{
+			InstallationId: binding.InstallationID,
+			VolumeId:       binding.VolumeID,
+		}
 	}
 	if tr := kernelCfg.TraceRoles; tr != nil {
 		kernelConfig.TraceRoles = &protoKernel.TraceRoles{

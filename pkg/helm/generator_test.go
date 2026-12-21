@@ -1995,7 +1995,7 @@ func TestFreshKernelInstallation(t *testing.T) {
 func TestFreshFleetHasNoTenantOwnership(t *testing.T) {
 	cfg := &protoOperator.Config{Deployment: "prod", Topology: &protoOperator.Topology{KernelNodes: 1, GatewayNodes: 1}}
 	g := New("3-0", "3.0", nil, nil, nil)
-	g.installationMarker = true
+	g = g.ForFreshFleet()
 	ch, err := g.Generate(cfg, 1, false)
 	if err != nil {
 		t.Fatal(err)

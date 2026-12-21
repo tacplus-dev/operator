@@ -324,6 +324,7 @@ func TestUniConfigClusterID(t *testing.T) {
 	if len(dc.BootstrapYAMLs) != 3 {
 		t.Fatalf("got %d kernel nodes, want 3", len(dc.BootstrapYAMLs))
 	}
+	checkGenerateOnlyKernel(t, out, cfg, dc.Kernel)
 	for i, data := range dc.BootstrapYAMLs {
 		cfg, err := protoKernel.ConfigFromBytes(data)
 		if err != nil {
@@ -331,6 +332,150 @@ func TestUniConfigClusterID(t *testing.T) {
 		}
 		if cfg.GetClusterId() != id {
 			t.Errorf("kernel %d cluster_id = %q, want %q", i, cfg.GetClusterId(), id)
+		}
+	}
+}
+
+func TestUniConfigKernelInstallation(t *testing.T) {
+	want := fixtureReceipt()
+	dir := uniConfigFixture(t)
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Namespace = ""
+	cfg.Deployment = "prod"
+	cfg.Topology.KernelNodes = 1
+	if err := SaveSettings(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, "services", "kernel.yaml"),
+		"cluster_id: test-cluster\ninstallation:\n  installation_id: "+want.installation+"\n  volume_id: "+want.volumeUID+"\n")
+	uc, err := AssembleUniConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseUniConfig(mustUniConfigYAML(t, uc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := ExpandUniConfig(parsed, out); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureServiceDelegates(out, cfg); err != nil {
+		t.Fatal(err)
+	}
+	dc, err := BuildDeployConfigs(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dc.BootstrapYAMLs) != 1 {
+		t.Fatal("expected one kernel bootstrap")
+	}
+	node, err := protoKernel.ConfigFromBytes(dc.BootstrapYAMLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.GetClusterId() != "test-cluster" || node.GetInstallation().GetInstallationId() != want.installation ||
+		node.GetInstallation().GetVolumeId() != want.volumeUID {
+		t.Fatal("kernel bootstrap did not preserve the independent installation binding")
+	}
+
+	g := helm.New("test", "1.2", nil, nil, nil).WithKernelConfig(dc.Kernel)
+	chart, err := g.Generate(cfg, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := string(chart.Files["templates/kernel/statefulset.yaml"])
+	if !strings.Contains(ss, "name: kernel-installation") || !strings.Contains(ss, "accessModes: [ReadWriteOncePod]") {
+		t.Fatal("bound kernel must mount the installer marker and require exclusive storage")
+	}
+	checkGenerateOnlyKernel(t, out, cfg, dc.Kernel)
+
+	// Reconciliation appends tenants discovered after the first boot.
+	directory := &kernelConfigState{fetch: func(context.Context) (*protoKernel.TenantDirectorySnapshot, error) {
+		return &protoKernel.TenantDirectorySnapshot{Ready: true, Tenants: []*protoKernel.TenantDirectoryEntry{
+			{Name: "acme", Tid: "a1b2c3d4", Status: protoKernel.TenantStatus_TENANT_STATUS_ACTIVE},
+		}}, nil
+	}}
+	sc, err := newServiceConfigProvider(out, directory.Records, true)(1)
+	if err != nil || sc == nil || !proto.Equal(sc.Kernel.GetInstallation(), node.GetInstallation()) {
+		t.Fatalf("reconciler lost the kernel binding: %v", err)
+	}
+	cfg.Tenants, cfg.TenantIds = sc.Tenants, sc.TenantIds
+	chart, err = g.WithKernelConfig(sc.Kernel).Generate(cfg, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chart.Files["templates/stratum-acme/statefulset.yaml"]) == 0 ||
+		strings.Contains(string(chart.Files["Chart.yaml"]), "ownership: fleet-v1") ||
+		!strings.Contains(string(chart.Files["templates/kernel/statefulset.yaml"]), "name: kernel-installation") {
+		t.Fatal("bound kernel must keep the marker without switching to fleet-only ownership")
+	}
+	cfg.Topology.KernelNodes = 3
+	if _, err := g.Generate(cfg, 3, false); err == nil {
+		t.Fatal("a single receipt must never be shared by multiple kernels")
+	}
+}
+
+// Chart-only and deployment renders must agree on the Kernel volume and ports.
+func checkGenerateOnlyKernel(t *testing.T, dir string, cfg *protoOperator.Config, kernel *protoKernel.Config) {
+	t.Helper()
+	cfg.OutputDir = t.TempDir()
+	if err := runGenerate(dir, cfg, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := expandedServiceSecrets(dir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := helm.New(CurrentSeries(), CurrentMajorMinor(), nil, nil, nil)
+	chart, err := g.WithKernelConfig(kernel).WithServiceSecrets(inputs).Generate(cfg, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range chart.Files {
+		if !strings.HasPrefix(path, "templates/kernel/") {
+			continue
+		}
+		got, err := os.ReadFile(filepath.Join(cfg.OutputDir, "schematic", path))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("GENERATE_ONLY differs from deployment render for %s: %v", path, err)
+		}
+	}
+}
+
+func TestGenerateOnlyWithoutKernelSource(t *testing.T) {
+	cfg := deploymentFixtureConfig()
+	cfg.OutputDir = t.TempDir()
+	if err := runGenerate(t.TempDir(), cfg, zap.NewNop()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUniConfigRejectsInvalidKernelInstallation(t *testing.T) {
+	want := fixtureReceipt()
+	uc, err := AssembleUniConfig(uniConfigFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "kernel.yaml")
+	for _, bad := range []string{
+		"null", "{}", "{installation_id: " + want.installation + "}", "{volume_id: " + want.volumeUID + "}",
+		"{installation_id: " + strings.ToUpper(want.installation) + ", volume_id: " + want.volumeUID + "}",
+		"{installation_id: " + want.installation + ", volume_id: 00000000-0000-0000-0000-000000000000}",
+		"{installation_id: " + want.installation + ", volume_id: " + want.volumeUID + ", phase: initializing}",
+	} {
+		uc.Services["kernel"] = "installation: " + bad + "\n"
+		writeTestFile(t, path, uc.Services["kernel"])
+		if _, err := LoadKernelSourceConfig(path); err == nil {
+			t.Errorf("kernel source accepted invalid installation %s", bad)
+		}
+		if _, err := ParseUniConfig(mustUniConfigYAML(t, uc)); err == nil {
+			t.Errorf("accepted invalid installation %s", bad)
+		} else if strings.Contains(err.Error(), want.volumeUID) || strings.Contains(err.Error(), want.installation) {
+			t.Fatal("validation error disclosed a receipt value")
 		}
 	}
 }

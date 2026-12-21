@@ -54,6 +54,12 @@ That kernel also reads `Config.k8s_service_account_audience` for projected servi
 
 Deploying an older kernel with this chart is unsupported. A kernel that depends on `BOOTSTRAP_CONFIG` to find its bootstrap no longer receives it from the chart. The operator does not check the kernel image's version, so the pipeline must pin a kernel at or after that commit in `images.yaml` before it applies this chart.
 
+## Bound Kernel volumes
+
+For a new deployment with one Kernel, pin a Kernel that supports `Config.installation`. In `services/kernel.yaml`, the pipeline supplies `installation.installation_id` and `installation.volume_id` from the independently verified installer receipt. The latter is the persistent volume UID. Both must be nonzero lowercase UUIDs. Keep `cluster_id` separate.
+
+Retain both values on restart. The chart requires a ReadWriteOncePod claim and mounts the installer-owned `kernel-installation` marker read-only. The marker alone supplies the phase. Rendering never creates or promotes it. The binding leaves tenant ownership unchanged. Supply it before the first render because the claim template is immutable.
+
 ## OPA version prerequisite
 
 Before starting this operator image, pin an OPA image that uses the same generated bootstrap path as the chassis. This also applies to an image-only upgrade on an older chart. The operator binary renders the OPA workload each time it reconciles. Regenerate OPA with a compiler that exposes Go `grpcconfig.ConfigPath()`. The fleet mounts the policies at `/etc/tacplus/bootstrap.yaml`. Older OPA images use `BOOTSTRAP_CONFIG` to locate those policies and would skip loading them. The operator no longer sets this variable for any workload. Validation checks image digests but cannot establish which bootstrap paths the image supports.
