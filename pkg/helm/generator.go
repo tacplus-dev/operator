@@ -614,16 +614,6 @@ type serviceSpec struct {
 	// "data is null or empty": the keys the chart reads and the keys the
 	// bundle supplies come from the same list.
 	KernelBootstrap bool
-	// ConfigOverrideMount, if true, mounts the optional ConfigMap
-	// kernelConfigOverrideConfigMap at kernelConfigOverrideDir: the runtime write
-	// path for a service's Config (kernel.proto ConfigOverride; kernel's
-	// Config.config_override_path defaults to a file in that directory). Kernel
-	// only. The chart references the ConfigMap and never renders it — the data
-	// gate's kill switches (platform/ops/datagate/killswitch.sh) write it, so helm
-	// must not own it — and it is in no checksum annotation, so a flip never rolls
-	// kernel. A whole-directory mount, not subPath, so the kubelet updates the
-	// file in place.
-	ConfigOverrideMount bool
 	// TenantInstance marks one tenant's instance of a tenant-owned service
 	// ("<svc>-<tenant>"), pinned or not. It decides the instance's pool.
 	TenantInstance bool
@@ -1242,7 +1232,6 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// while stratum's 5Gi bound). TestNoVolumeBelowHyperdiskMinimum holds it.
 	svcs := []serviceSpec{
 		{Name: "kernel", Replicas: topo.KernelNodes, Image: g.imageRef(cfg, "kernel"), HasGRPC: true, HasPVC: true, Storage: "4Gi", HasHazelcast: true, ListenPort: 5000, IsStatefulSet: true, OrderedReady: true, KernelBootstrap: true, ConfigHasKeyMaterial: true,
-			ConfigOverrideMount: true,
 			// kernel's peers dial its member port at its pod's stable DNS name
 			// (tacplus-dev/kernel#42).
 			NamedPorts:                   []namedPort{{Name: "member", Port: KernelMemberPort(g.kernel)}},
@@ -2189,14 +2178,6 @@ data:
 
 // configVolumeSource renders the volume source for a service's config volume:
 // a secret for key-bearing configs, a configMap otherwise.
-// The runtime ConfigOverride's ConfigMap and its mount directory (see
-// serviceSpec.ConfigOverrideMount). The directory is the one kernel's
-// Config.config_override_path defaults into: /config-override/override.json.
-const (
-	kernelConfigOverrideConfigMap = "kernel-config-override"
-	kernelConfigOverrideDir       = "/config-override"
-)
-
 func configVolumeSource(svc serviceSpec, name string) string {
 	if svc.ConfigHasKeyMaterial {
 		return fmt.Sprintf("        secret:\n          secretName: %s-config\n", name)
@@ -2655,12 +2636,6 @@ spec:
           readOnly: true
 `)
 		}
-		if svc.ConfigOverrideMount {
-			ssBuf.WriteString(fmt.Sprintf(`        - name: config-override
-          mountPath: %s
-          readOnly: true
-`, kernelConfigOverrideDir))
-		}
 		if !svc.SkipProbes {
 			ssBuf.WriteString(fmt.Sprintf(`        startupProbe:
           {{- include "%s" . | nindent 10 }}
@@ -2677,13 +2652,6 @@ spec:
       - name: bootstrap
         emptyDir: {}
 `)
-		if svc.ConfigOverrideMount {
-			ssBuf.WriteString(fmt.Sprintf(`      - name: config-override
-        configMap:
-          name: %s
-          optional: true
-`, kernelConfigOverrideConfigMap))
-		}
 		if installation {
 			ssBuf.WriteString(`      - name: installation
         configMap:
