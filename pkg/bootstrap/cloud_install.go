@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tacplus-dev/operator/pkg/deployment"
+	protoOperatorV1 "github.com/tacplus-dev/operator/tacplus/types/services/operatorv1"
+	"gopkg.in/yaml.v3"
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
+)
+
+var errAttached = errors.New("kernel volume not detached")
+
+const cloudReceiptName = "kernel-installation-receipt"
+
+// cloudInstall is restricted to a fresh, disposable, single-member Kernel.
+// The protected job must supply independently pinned identities, a continuous
+// writer and traffic fence and independent retention of the receipt UID. No CLI is registered
+// until that fence and the protected handoff are available.
+type cloudInstall struct {
+	client                                                                         kubernetes.Interface
+	clusterUID, owner, ownerUID, projectID, pipelineID, class, classUID, driverUID string
+	target                                                                         kernelReceipt
+	fence                                                                          func(context.Context) error
+	retain                                                                         func(context.Context, string) error
+	bind                                                                           func(context.Context, kernelReceipt) error
+	initialize                                                                     func(context.Context, kernelReceipt, []byte) error
+	verify                                                                         func(context.Context, kernelReceipt, []byte) ([]byte, error)
+}
+
+func (a cloudInstall) check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := a.fence(ctx); err != nil {
+		return err
+	}
+	for name, uid := range map[string]string{"kube-system": a.clusterUID, a.owner: a.ownerUID, a.target.namespace: a.target.namespaceUID} {
+		ns, err := a.client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
+		if err != nil || string(ns.UID) != uid || ns.DeletionTimestamp != nil || ns.Status.Phase != corev1.NamespaceActive {
+			return errors.New("unexpected installation namespace identity")
+		}
+	}
+	sc, err := a.client.StorageV1().StorageClasses().Get(ctx, a.class, metav1.GetOptions{})
+	if err != nil || string(sc.UID) != a.classUID || sc.DeletionTimestamp != nil || sc.Provisioner != a.target.driver ||
+		ptr.Deref(sc.ReclaimPolicy, "") != corev1.PersistentVolumeReclaimDelete || ptr.Deref(sc.VolumeBindingMode, "") != storagev1.VolumeBindingWaitForFirstConsumer {
+		return errors.New("expected approved disposable delayed-binding storage class")
+	}
+	driver, err := a.client.StorageV1().CSIDrivers().Get(ctx, a.target.driver, metav1.GetOptions{})
+	if err != nil || string(driver.UID) != a.driverUID || driver.DeletionTimestamp != nil || !ptr.Deref(driver.Spec.AttachRequired, false) {
+		return errors.New("expected pinned attachment-tracked CSI driver")
+	}
+	pods, err := a.client.CoreV1().Pods(a.target.namespace).List(ctx, metav1.ListOptions{Limit: 1})
+	if err != nil || len(pods.Items) != 0 {
+		return errors.New("expected stopped installation namespace")
+	}
+	return a.fence(ctx)
+}
+
+// Only the successful Create response supplies the claim UID. An existing
+// claim, a preselected volume or an ambiguous response requires investigation.
+func (a cloudInstall) claim(ctx context.Context) (kernelReceipt, error) {
+	r := a.target
+	c := a.client.CoreV1()
+	for ns, name := range map[string]string{a.owner: cloudReceiptName, r.namespace: "kernel-installation"} {
+		if _, err := c.ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			return kernelReceipt{}, errors.New("cannot prove absence of prior installation")
+		}
+	}
+	if err := a.check(ctx); err != nil {
+		return kernelReceipt{}, err
+	}
+	pvc, err := c.PersistentVolumeClaims(r.namespace).Create(ctx, &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data-kernel-0", Namespace: r.namespace},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &a.class, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("4Gi")}},
+		}}, metav1.CreateOptions{})
+	if err != nil {
+		return kernelReceipt{}, err
+	}
+	r.claimUID = string(pvc.UID)
+	if r.claimUID == "" || pvc.Name != "data-kernel-0" || pvc.Namespace != r.namespace || pvc.Spec.VolumeName != "" || pvc.Spec.Selector != nil ||
+		ptr.Deref(pvc.Spec.StorageClassName, "") != a.class || !freshKernelClaim(pvc, r.claimUID) || len(pvc.OwnerReferences) != 0 {
+		return kernelReceipt{}, errors.New("unexpected fresh claim Create response")
+	}
+	// The API clears status on Create. Wait for the controller's first
+	// observation without ever accepting a replacement or prebound claim.
+	err = wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
+		if err := a.fence(ctx); err != nil {
+			return false, err
+		}
+		live, err := c.PersistentVolumeClaims(r.namespace).Get(ctx, pvc.Name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		if !freshKernelClaim(live, r.claimUID) || live.Spec.VolumeName != "" || live.Spec.Selector != nil ||
+			ptr.Deref(live.Spec.StorageClassName, "") != a.class || len(live.OwnerReferences) != 0 {
+			return false, errors.New("fresh kernel claim changed before scheduling")
+		}
+		switch live.Status.Phase {
+		case "":
+			return false, nil
+		case corev1.ClaimPending:
+			return true, nil
+		default:
+			return false, errors.New("unexpected initial claim phase")
+		}
+	})
+	return r, err
+}
+
+func (a cloudInstall) detached(ctx context.Context, r kernelReceipt) (string, error) {
+	pv, err := kernelVolume(ctx, a.client.CoreV1(), r.namespace, r.installation, r.claimUID)
+	if err != nil {
+		return "", err
+	}
+	if !r.matches(pv) || pv.Spec.StorageClassName != a.class || pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimDelete ||
+		pv.Annotations["pv.kubernetes.io/provisioned-by"] != r.driver {
+		return "", errors.New("unexpected disposable kernel volume")
+	}
+	attachments, err := a.client.StorageV1().VolumeAttachments().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", err
+	}
+	for _, att := range attachments.Items {
+		if ptr.Deref(att.Spec.Source.PersistentVolumeName, "") == pv.Name {
+			return "", errAttached
+		}
+	}
+	// A completed pod can disappear before the kubelet releases its volume.
+	nodes, err := a.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil || len(nodes.Items) == 0 {
+		return "", errors.New("kernel volume detach not confirmed")
+	}
+	id := corev1.UniqueVolumeName("kubernetes.io/csi/" + r.driver + "^" + r.handle)
+	for _, n := range nodes.Items {
+		if slices.Contains(n.Status.VolumesInUse, id) {
+			return "", errAttached
+		}
+		for _, v := range n.Status.VolumesAttached {
+			if v.Name == id {
+				return "", errAttached
+			}
+		}
+	}
+	return pv.Name, nil
+}
+
+// The exact private document stays with the protected caller. Only its
+// digest and non-secret storage identities belong in the immutable receipt.
+func (a cloudInstall) receipt(r kernelReceipt, volume string, doc []byte) map[string]string {
+	return map[string]string{
+		"version": "1", "purpose": "disposable", "project_id": a.projectID, "pipeline_id": a.pipelineID,
+		"cluster_uid": a.clusterUID, "owner_namespace_uid": a.ownerUID, "namespace": r.namespace, "namespace_uid": r.namespaceUID,
+		"installation_id": r.installation, "claim_name": "data-kernel-0", "claim_uid": r.claimUID,
+		"volume_name": volume, "volume_uid": r.volumeUID, "storage_class": a.class, "driver": r.driver,
+		"handle": r.handle, "marker_uid": r.markerUID, "config_sha256": fmt.Sprintf("%x", sha256.Sum256(doc)),
+	}
+}
+
+func (a cloudInstall) validReceipt(cm *corev1.ConfigMap, expected map[string]string) bool {
+	return cm != nil && cm.Namespace == a.owner && cm.Name == cloudReceiptName && cm.UID != "" && cm.ResourceVersion != "" &&
+		cm.DeletionTimestamp == nil && len(cm.OwnerReferences) == 0 && ptr.Deref(cm.Immutable, false) && len(cm.BinaryData) == 0 && maps.Equal(cm.Data, expected)
+}
+
+func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string, error) {
+	r := a.target
+	if a.client == nil || a.fence == nil || a.retain == nil || a.bind == nil || a.initialize == nil || a.verify == nil || a.clusterUID == "" || a.owner == "" || a.ownerUID == "" ||
+		strings.HasPrefix(a.owner, r.namespace) || a.owner == "default" || strings.HasPrefix(a.owner, "kube-") || r.namespace == "kube-system" || r.namespace == "" || r.namespaceUID == "" ||
+		a.class == "" || a.classUID == "" || a.driverUID == "" || r.driver == "" || r.cluster == "" || !validInstallationID(r.installation) ||
+		r.claimUID != "" || r.receiptUID != "" || r.markerUID != "" || r.volumeUID != "" || r.handle != "" {
+		return nil, "", errors.New("missing protected fresh installer input")
+	}
+	for _, id := range []string{a.projectID, a.pipelineID} {
+		n, err := strconv.ParseUint(id, 10, 64)
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != id {
+			return nil, "", errors.New("invalid installer run identity")
+		}
+	}
+	uc, err := ParseUniConfig(source)
+	if err != nil {
+		return nil, "", errors.New("invalid private installation document")
+	}
+	cfg, err := UniConfigOperator(uc)
+	if err != nil || cfg.GetDeployment() == "" || deployment.PlatformNamespace(cfg) != r.namespace || cfg.GetTopology().GetKernelNodes() != 1 {
+		return nil, "", errors.New("unexpected installation deployment")
+	}
+	var kernel map[string]any
+	if yaml.Unmarshal([]byte(uc.GetServices()["kernel"]), &kernel) != nil || kernel["cluster_id"] != r.cluster {
+		return nil, "", errors.New("expected unbound cluster configuration")
+	}
+	if _, found := kernel["installation"]; found || ValidateUniConfig(source) != nil {
+		return nil, "", errors.New("expected unbound valid private configuration")
+	}
+	current, err := a.claim(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	var doc []byte
+	var volume string
+	receipts := a.client.CoreV1().ConfigMaps(a.owner)
+	i := kernelInstaller{client: a.client, bind: a.bind}
+	i.owner = func() (kernelReceipt, error) {
+		if current.receiptUID != "" {
+			v, err := a.detached(ctx, current)
+			if err != nil || v != volume {
+				return kernelReceipt{}, errors.New("kernel storage changed")
+			}
+			cm, err := receipts.Get(ctx, cloudReceiptName, metav1.GetOptions{})
+			if err != nil || !a.validReceipt(cm, a.receipt(current, volume, doc)) || string(cm.UID) != current.receiptUID {
+				return kernelReceipt{}, errors.New("installation receipt changed")
+			}
+		}
+		return current, a.check(ctx)
+	}
+	i.stage = func(ctx context.Context, bound kernelReceipt) ([]byte, error) {
+		v, err := a.detached(ctx, bound)
+		if err != nil {
+			return nil, err
+		}
+		volume = v
+		kernel["installation"] = SourceKernelInstallation{InstallationID: bound.installation, VolumeID: bound.volumeUID}
+		data, err := yaml.Marshal(kernel)
+		if err != nil {
+			return nil, err
+		}
+		uc.Services["kernel"] = string(data)
+		doc, err = protoOperatorV1.UniConfigToYAML(uc)
+		return doc, err
+	}
+	i.record = func(ctx context.Context, bound kernelReceipt) (string, error) {
+		v, err := a.detached(ctx, bound)
+		if err != nil || v != volume {
+			return "", errors.New("unexpected storage before receipt")
+		}
+		if err := a.check(ctx); err != nil {
+			return "", err
+		}
+		expected := a.receipt(bound, v, doc)
+		cm, err := receipts.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: cloudReceiptName, Namespace: a.owner},
+			Immutable:  ptr.To(true), Data: maps.Clone(expected),
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return "", err
+		}
+		if !a.validReceipt(cm, expected) {
+			return "", errors.New("installation receipt Create mismatch")
+		}
+		if err := a.check(ctx); err != nil {
+			return "", err
+		}
+		if err := a.retain(ctx, string(cm.UID)); err != nil {
+			return "", err
+		}
+		current = bound
+		current.receiptUID = string(cm.UID)
+		return current.receiptUID, nil
+	}
+	i.initialize = func(ctx context.Context, r kernelReceipt) error { return a.initialize(ctx, r, bytes.Clone(doc)) }
+	i.verify = func(ctx context.Context, r kernelReceipt) ([]byte, error) { return a.verify(ctx, r, bytes.Clone(doc)) }
+	if err := i.start(ctx, current); err != nil {
+		return nil, "", err
+	}
+	return doc, current.receiptUID, nil
+}
