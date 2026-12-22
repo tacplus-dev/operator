@@ -8,9 +8,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-22 (#98,
 - **Fresh installation, then the operator (#98):** `cmd/fresh-install` installs the platform alone as a `fleet-v1` release;
   the in-cluster operator takes it over in its first upgrade (`latestRelease`; docs/uni-config.md, "Taking over a fresh
   installation"), given the same installation binding and kernel's tenant records. From the installed document, no installed
-  object changes. A takeover that fails or is cut short is finished forward, never rolled back. `RepairKernelImage` still
-  takes only a `fleet-v1` release, so after the takeover nothing corrects a failed kernel image while the tenant directory
-  is offline.
+  object changes. A takeover that fails or is cut short is finished forward, never rolled back. `fresh-install repair`
+  corrects a failed kernel image with the tenant directory offline, before or after the takeover: it writes the kernel
+  StatefulSet alone, and only while the in-cluster operator is stopped and the `uni-config` Secret pins the approved
+  digest (docs/uni-config.md, "Correcting a failed kernel image"). It has not run on a real cluster.
 - **Several deployments per cluster (#3):** operator.yaml `deployment` (at most 16 of `[a-z0-9-]`, a letter first) puts the
   platform in `tac-<deployment>` and each tenant's tenant-owned services (and the coop's pigeons) in
   `tac-<deployment>-<tid>`; `tenant_ids` gives each tenant its tid, rendered into kernel's `Config.tenants`, and a tenant kernel

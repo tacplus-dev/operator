@@ -56,38 +56,16 @@ func positive(s string) bool {
 }
 
 // parsePins decodes the pins file strictly and checks it against the running
-// GitLab job: a protected ref, the same project and pipeline, and a deadline
-// that, counted like CI_JOB_TIMEOUT from the job's start, ends before GitLab
-// would stop the job.
+// GitLab job (jobDeadline).
 func parsePins(raw []byte, getenv func(string) string) (pins, error) {
 	var p pins
 	if err := json.Unmarshal(raw, &p, json.RejectUnknownMembers(true)); err != nil {
 		return pins{}, fmt.Errorf("invalid pins file: %w", err)
 	}
-	// A guard against running from the wrong ref, not a boundary: project
-	// variables can override predefined ones. The protected credentials are.
-	if getenv("CI_COMMIT_REF_PROTECTED") != "true" {
-		return pins{}, errors.New("the job must run on a protected ref")
+	var err error
+	if p.deadlineAt, err = jobDeadline(getenv, p.ProjectID, p.PipelineID, p.DeadlineSeconds); err != nil {
+		return pins{}, err
 	}
-	if !positive(p.ProjectID) || !positive(p.PipelineID) {
-		return pins{}, errors.New("project_id and pipeline_id must be positive decimal IDs")
-	}
-	if p.ProjectID != getenv("CI_PROJECT_ID") || p.PipelineID != getenv("CI_PIPELINE_ID") {
-		return pins{}, errors.New("pins belong to another project or pipeline")
-	}
-	timeout, err := strconv.ParseInt(getenv("CI_JOB_TIMEOUT"), 10, 64)
-	if err != nil || p.DeadlineSeconds <= 0 || p.DeadlineSeconds >= timeout {
-		return pins{}, errors.New("deadline_seconds must be positive and shorter than CI_JOB_TIMEOUT")
-	}
-	started, err := time.Parse(time.RFC3339, getenv("CI_JOB_STARTED_AT"))
-	if err != nil {
-		return pins{}, errors.New("CI_JOB_STARTED_AT must be an RFC 3339 time")
-	}
-	// A start time ahead of this clock never extends the deadline past now + deadline_seconds.
-	if now := time.Now(); started.After(now) {
-		started = now
-	}
-	p.deadlineAt = started.Add(time.Duration(p.DeadlineSeconds) * time.Second)
 	if p.ClusterID == "" {
 		return pins{}, errors.New("cluster_id is required")
 	}
@@ -120,6 +98,36 @@ func parsePins(raw []byte, getenv func(string) string) (pins, error) {
 		return pins{}, errors.New("receipt_prefix must be gs://<bucket>/<path>")
 	}
 	return p, nil
+}
+
+// jobDeadline checks reviewed input against the running GitLab job: a
+// protected ref, the same project and pipeline, and a deadline that, counted
+// like CI_JOB_TIMEOUT from the job's start, ends before GitLab would stop it.
+func jobDeadline(getenv func(string) string, project, pipeline string, seconds int64) (time.Time, error) {
+	// A guard against running from the wrong ref, not a boundary: project
+	// variables can override predefined ones. The protected credentials are.
+	if getenv("CI_COMMIT_REF_PROTECTED") != "true" {
+		return time.Time{}, errors.New("the job must run on a protected ref")
+	}
+	if !positive(project) || !positive(pipeline) {
+		return time.Time{}, errors.New("project_id and pipeline_id must be positive decimal IDs")
+	}
+	if project != getenv("CI_PROJECT_ID") || pipeline != getenv("CI_PIPELINE_ID") {
+		return time.Time{}, errors.New("pins belong to another project or pipeline")
+	}
+	timeout, err := strconv.ParseInt(getenv("CI_JOB_TIMEOUT"), 10, 64)
+	if err != nil || seconds <= 0 || seconds >= timeout {
+		return time.Time{}, errors.New("deadline_seconds must be positive and shorter than CI_JOB_TIMEOUT")
+	}
+	started, err := time.Parse(time.RFC3339, getenv("CI_JOB_STARTED_AT"))
+	if err != nil {
+		return time.Time{}, errors.New("CI_JOB_STARTED_AT must be an RFC 3339 time")
+	}
+	// A start time ahead of this clock never extends the deadline past now + deadline_seconds.
+	if now := time.Now(); started.After(now) {
+		started = now
+	}
+	return started.Add(time.Duration(seconds) * time.Second), nil
 }
 
 func (p pins) target() bootstrap.FreshFleetTarget {
