@@ -29,30 +29,7 @@ func (a cloudInstall) preflight(ctx context.Context, meta metadata.Interface) er
 		return err
 	}
 	ns := a.target.namespace
-	failures := []error{a.checkStopped(ctx), a.checkFresh(ctx)}
-	// A scaled-to-zero controller can start again. A Helm release also survives
-	// deletion of all its pods. Query metadata only in the target namespace.
-	for _, group := range []struct {
-		group     string
-		resources []string
-	}{
-		{"", []string{"persistentvolumeclaims", "replicationcontrollers", "secrets", "configmaps"}},
-		{"apps", []string{"deployments", "statefulsets", "replicasets", "daemonsets"}},
-		{"batch", []string{"jobs", "cronjobs"}},
-	} {
-		for _, resource := range group.resources {
-			opts := metav1.ListOptions{Limit: 1}
-			description := resource
-			if resource == "secrets" || resource == "configmaps" {
-				opts.LabelSelector = "owner=helm"
-				description = "Helm " + resource
-			}
-			found, err := meta.Resource(schema.GroupVersionResource{Group: group.group, Version: "v1", Resource: resource}).Namespace(ns).List(ctx, opts)
-			if err != nil || len(found.Items) != 0 || found.Continue != "" {
-				failures = append(failures, fmt.Errorf("cannot confirm absence of %s", description))
-			}
-		}
-	}
+	failures := a.inventory(ctx, meta)
 	// The reads above exercise namespaced inventory, marker, class and driver
 	// access. Query the remaining rights without creating a trial workload.
 	check := func(scope, group, resource, name, sub string, verbs ...string) {
@@ -84,6 +61,36 @@ func (a cloudInstall) preflight(ctx context.Context, meta metadata.Interface) er
 	check(ns, "", "pods", "", "log", "get")
 	check(ns, "", "secrets", "", "", "create", "get", "delete")
 	return errors.Join(failures...)
+}
+
+// inventory only reads: no workloads, claims, receipt, marker or Helm
+// release storage may exist in the target namespace.
+func (a cloudInstall) inventory(ctx context.Context, meta metadata.Interface) []error {
+	failures := []error{a.checkStopped(ctx), a.checkFresh(ctx)}
+	// A scaled-to-zero controller can start again. A Helm release also survives
+	// deletion of all its pods. Query metadata only in the target namespace.
+	for _, group := range []struct {
+		group     string
+		resources []string
+	}{
+		{"", []string{"persistentvolumeclaims", "replicationcontrollers", "secrets", "configmaps"}},
+		{"apps", []string{"deployments", "statefulsets", "replicasets", "daemonsets"}},
+		{"batch", []string{"jobs", "cronjobs"}},
+	} {
+		for _, resource := range group.resources {
+			opts := metav1.ListOptions{Limit: 1}
+			description := resource
+			if resource == "secrets" || resource == "configmaps" {
+				opts.LabelSelector = "owner=helm"
+				description = "Helm " + resource
+			}
+			found, err := meta.Resource(schema.GroupVersionResource{Group: group.group, Version: "v1", Resource: resource}).Namespace(a.target.namespace).List(ctx, opts)
+			if err != nil || len(found.Items) != 0 || found.Continue != "" {
+				failures = append(failures, fmt.Errorf("cannot confirm absence of %s", description))
+			}
+		}
+	}
+	return failures
 }
 
 func init() {

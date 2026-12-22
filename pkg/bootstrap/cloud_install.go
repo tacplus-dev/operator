@@ -32,12 +32,29 @@ var errAttached = errors.New("kernel volume not detached")
 
 const cloudReceiptName = "kernel-installation-receipt"
 
+// FreshReceiptName is the immutable installation receipt ConfigMap that the
+// fresh installer creates in the owner namespace before Retain.
+const FreshReceiptName = cloudReceiptName
+
+// FreshReceiptKeys are the receipt's keys. Every one is set when Retain runs.
+func FreshReceiptKeys() []string {
+	return []string{"version", "purpose", "project_id", "pipeline_id", "cluster_uid", "owner_namespace_uid", "namespace", "namespace_uid",
+		"installation_id", "claim_name", "claim_uid", "volume_name", "volume_uid", "storage_class", "driver", "handle", "marker_uid", "config_sha256"}
+}
+
+// EstablishedMarker is the marker.json an established installation carries
+// before BeforeHelm runs.
+func EstablishedMarker(installationID, volumeUID string) (string, error) {
+	return markerDocument(installationID, volumeUID, "established")
+}
+
 // cloudInstall is restricted to a fresh, disposable, single-member Kernel.
-// The protected job must supply independently pinned identities, a continuous
-// writer and traffic fence and independent retention of the receipt UID
-// and bound configuration digest before initialization. These pins do not
-// prove provider disk identity. No CLI is registered until the fence and
-// protected handoff are available.
+// The protected job supplies independently pinned identities, a fence
+// checked before every write, and retention of the receipt UID and bound
+// configuration digest outside the cluster before initialization. These pins do not
+// prove provider disk identity. Only the protected pipeline job's
+// cmd/fresh-install reaches it, through InstallFreshFleet and the read-only
+// CheckFreshFleet.
 type cloudInstall struct {
 	fleet                                                                          *fleetInstaller
 	client                                                                         kubernetes.Interface
@@ -243,20 +260,9 @@ func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string,
 		r.claimUID != "" || r.receiptUID != "" || r.markerUID != "" || r.volumeUID != "" || r.handle != "" {
 		return nil, "", errors.New("missing protected fresh installer input")
 	}
-	uc, err := ParseUniConfig(source)
+	uc, kernel, err := a.unboundSource(source)
 	if err != nil {
-		return nil, "", errors.New("invalid private installation document")
-	}
-	cfg, err := UniConfigOperator(uc)
-	if err != nil || cfg.GetDeployment() == "" || deployment.PlatformNamespace(cfg) != r.namespace || cfg.GetTopology().GetKernelNodes() != 1 {
-		return nil, "", errors.New("unexpected installation deployment")
-	}
-	var kernel map[string]any
-	if yaml.Unmarshal([]byte(uc.GetServices()["kernel"]), &kernel) != nil || kernel["cluster_id"] != r.cluster {
-		return nil, "", errors.New("expected unbound cluster configuration")
-	}
-	if _, found := kernel["installation"]; found || ValidateUniConfig(source) != nil {
-		return nil, "", errors.New("expected unbound valid private configuration")
+		return nil, "", err
 	}
 	current, err := a.claim(ctx)
 	if err != nil {
@@ -285,13 +291,7 @@ func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string,
 			return nil, err
 		}
 		volume = v
-		kernel["installation"] = SourceKernelInstallation{InstallationID: bound.installation, VolumeID: bound.volumeUID}
-		data, err := yaml.Marshal(kernel)
-		if err != nil {
-			return nil, err
-		}
-		uc.Services["kernel"] = string(data)
-		doc, err = protoOperatorV1.UniConfigToYAML(uc)
+		doc, err = bindKernel(uc, kernel, bound)
 		return doc, err
 	}
 	i.record = func(ctx context.Context, bound kernelReceipt) (string, error) {
@@ -334,4 +334,37 @@ func (a cloudInstall) start(ctx context.Context, source []byte) ([]byte, string,
 		}
 	}
 	return doc, current.receiptUID, nil
+}
+
+// unboundSource accepts only a valid single-Kernel document for the target
+// namespace and cluster that carries no installation binding yet.
+func (a cloudInstall) unboundSource(source []byte) (*protoOperatorV1.UniConfig, map[string]any, error) {
+	r := a.target
+	uc, err := ParseUniConfig(source)
+	if err != nil {
+		return nil, nil, errors.New("invalid private installation document")
+	}
+	cfg, err := UniConfigOperator(uc)
+	if err != nil || cfg.GetDeployment() == "" || deployment.PlatformNamespace(cfg) != r.namespace || cfg.GetTopology().GetKernelNodes() != 1 {
+		return nil, nil, errors.New("unexpected installation deployment")
+	}
+	var kernel map[string]any
+	if yaml.Unmarshal([]byte(uc.GetServices()["kernel"]), &kernel) != nil || kernel["cluster_id"] != r.cluster {
+		return nil, nil, errors.New("expected unbound cluster configuration")
+	}
+	if _, found := kernel["installation"]; found || ValidateUniConfig(source) != nil {
+		return nil, nil, errors.New("expected unbound valid private configuration")
+	}
+	return uc, kernel, nil
+}
+
+// bindKernel writes the installation binding into the Kernel service config.
+func bindKernel(uc *protoOperatorV1.UniConfig, kernel map[string]any, bound kernelReceipt) ([]byte, error) {
+	kernel["installation"] = SourceKernelInstallation{InstallationID: bound.installation, VolumeID: bound.volumeUID}
+	data, err := yaml.Marshal(kernel)
+	if err != nil {
+		return nil, err
+	}
+	uc.Services["kernel"] = string(data)
+	return protoOperatorV1.UniConfigToYAML(uc)
 }

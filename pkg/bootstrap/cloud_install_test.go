@@ -81,6 +81,24 @@ func TestCloudInstall(t *testing.T) {
 					return errors.New("receipt pin not retained")
 				}
 				retainedUID, retainedDigest = uid, digest
+				// The job's authority (cmd/fresh-install) relies on the receipt
+				// carrying exactly these keys, all set, when Retain runs.
+				live, err := cl.CoreV1().ConfigMaps("owner").Get(ctx, FreshReceiptName, metav1.GetOptions{})
+				if err != nil || string(live.UID) != uid || len(live.Data) != len(FreshReceiptKeys()) || live.Data["config_sha256"] != digest {
+					t.Fatalf("receipt at Retain does not match the authority's contract: %v", err)
+				}
+				for _, key := range FreshReceiptKeys() {
+					if live.Data[key] == "" {
+						t.Fatalf("receipt at Retain lacks %s", key)
+					}
+				}
+				for key, value := range map[string]string{"version": "1", "purpose": "disposable", "project_id": a.projectID, "pipeline_id": a.pipelineID,
+					"cluster_uid": a.clusterUID, "owner_namespace_uid": a.ownerUID, "namespace": want.namespace, "namespace_uid": want.namespaceUID,
+					"installation_id": want.installation, "claim_name": "data-kernel-0", "storage_class": a.class, "driver": want.driver} {
+					if live.Data[key] != value {
+						t.Fatalf("receipt at Retain has %s=%q, want %q", key, live.Data[key], value)
+					}
+				}
 				return nil
 			}
 			switch scenario {
@@ -339,6 +357,11 @@ func TestCloudInstall(t *testing.T) {
 					t.Fatal("incorrect admission handoff")
 				}
 				transitioned = true
+				marker, err := cl.CoreV1().ConfigMaps(want.namespace).Get(ctx, "kernel-installation", metav1.GetOptions{})
+				established, merr := EstablishedMarker(want.installation, want.volumeUID)
+				if err != nil || merr != nil || len(marker.Data) != 1 || marker.Data["marker.json"] != established {
+					t.Fatalf("marker at BeforeHelm does not match the authority's contract: %v", err)
+				}
 				if scenario == "refused-phase" {
 					return errors.New("refused")
 				}
