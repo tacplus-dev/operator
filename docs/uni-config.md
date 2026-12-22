@@ -64,7 +64,22 @@ Retain both values on restart. The chart requires a ReadWriteOncePod claim and m
 
 `cmd/fresh-install` leaves the Helm release `schematic` without tenant workloads and marked `tacplus.dev/ownership: fleet-v1`. The in-cluster operator takes that release over in its first upgrade, which adds the tenants' workloads and leaves an ordinary release. It does so only from the installer's deployed revision, in the same namespace and on the same release line, once it has read kernel's tenant records (the release of a kernel that refuses the read is not taken over), and when `installation.installation_id` and `installation.volume_id` in the document equal those the installed kernel runs with. There is no way back, and the `apply` command still refuses the installer's release. If the first upgrade fails, the operator tries it again under the same conditions, and one cut short is applied again after five minutes. Never `helm rollback` to the `fleet-v1` revision: that deletes the tenants' workloads and with them their Stratum volume claims.
 
-The installer's source document carries no binding, so give the ordinary document the installer's: add both values to `services/kernel.yaml` before starting the operator. Without them the operator refuses the release. Otherwise start it from the document that was installed, with its delegates and certificates in it. The operator mints a certificate the document lacks, and unlike the installer it adds no missing delegate, so an incomplete document changes the kernel's configuration and restarts it. If the kernel image was repaired in between, pin the repaired digest first: the takeover renders the document's image, so without the pin it puts the broken one back.
+The installer's source document carries no binding, so give the ordinary document the installer's: add both values to `services/kernel.yaml` before starting the operator. Without them the operator refuses the release. Otherwise start it from the document that was installed, with its delegates and certificates in it. The operator mints a certificate the document lacks, and unlike the installer it adds no missing delegate, so an incomplete document changes the kernel's configuration and restarts it. A repair of the kernel image in between requires the repaired digest in that document (see below): the takeover renders the document's image.
+
+## Correcting a failed kernel image
+
+`fresh-install repair <pins.json>` replaces the kernel image of a fresh installation, before or after the takeover, without contacting kernel. Like `install` it runs as a protected pipeline job that is the only writer of the release. Its pins (`repairPins` in `cmd/fresh-install/repair.go`) name the installation as its receipt records it, the current Helm revision and image, and the approved digest in the same repository. It writes only the kernel StatefulSet and the Helm record, and deletes `kernel-0` if that pod is not Ready and still has the old image. It passes once `kernel-0` runs the corrected revision. Tenant objects are not written, even where they differ from the chart.
+
+Do it in this order:
+
+1. Scale the Deployment `schematic-operator` to zero and wait until its pods are gone. A running operator may still hold the previous document. While kernel is down it leaves the release alone, but once the repaired kernel answers it would put the failed image back.
+2. Pin the approved digest as `image_digests.kernel` in the document and apply the `uni-config` Secret.
+3. Run the repair, then check that `kernel-0` becomes Ready on the approved digest.
+4. Scale the operator up again. It renders the image the repair installed, so it has nothing to change for kernel.
+
+The repair refuses while an operator Deployment in the fleet's namespace has replicas or a pod of it exists, and when the `uni-config` Secret is missing or does not name the approved image. Without an in-cluster operator, step 2 still applies: the next deployment renders that document. If the job is interrupted, retry it in the same pipeline with the same pins. It waits, up to its deadline, until an update that was cut short is five minutes old and then applies it again. Keep the operator stopped until the repair has passed, because it would roll such an update back.
+
+The repair starts from a deployed revision. If the latest one failed for another reason than an interrupted repair, it refuses. It also refuses to go on when, after its own update, the live kernel StatefulSet has another image than the release: something else wrote it.
 
 ## Personal account signups
 

@@ -199,7 +199,10 @@ func TestFreshFleetRepair(t *testing.T) {
 			if e := r.client.Get(t.Context(), types.NamespacedName{Namespace: tenant.Namespace, Name: tenant.Name}, &corev1.Pod{}); e != nil {
 				t.Fatal(e)
 			}
-			if (err == nil) != (success && tc != "pending-generation" && tc != "wrong-owner") {
+			// The controller has yet to put kernel-0 on the corrected revision.
+			if waits := tc == "stuck" || tc == "healthy" || tc == "pending-generation"; waits != errors.Is(err, ErrKernelNotObserved) {
+				t.Fatalf("repair result: %v", err)
+			} else if !waits && (err == nil) != (success && tc != "wrong-owner") {
 				t.Fatalf("repair result: %v", err)
 			}
 			if tc == "pending-generation" {
@@ -211,7 +214,7 @@ func TestFreshFleetRepair(t *testing.T) {
 				if err := r.client.Status().Update(t.Context(), current); err != nil {
 					t.Fatal(err)
 				}
-				if err := r.repairKernelImage(t.Context(), cfg, ns, version, prev, target, verified); err != nil {
+				if err := r.repairKernelImage(t.Context(), cfg, ns, version, prev, target, verified); !errors.Is(err, ErrKernelNotObserved) {
 					t.Fatal(err)
 				}
 				if !apierrors.IsNotFound(r.client.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "kernel-0"}, &corev1.Pod{})) {

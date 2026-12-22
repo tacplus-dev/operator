@@ -8,6 +8,7 @@
 //
 //	fresh-install check   <pins.json>   read-only pre-run; never writes
 //	fresh-install install <pins.json>   the same pre-run, then bootstrap.InstallFreshFleet
+//	fresh-install repair  <pins.json>   correct the kernel image of that installation later (repairPins)
 //
 // The job runs on a protected ref and supplies KUBECONFIG, an explicit file
 // (never an in-cluster config or a default kubeconfig location; its exec
@@ -62,16 +63,17 @@ type deps struct {
 	connect func(context.Context, string) (*clients, func(), error)
 	check   func(context.Context, kubernetes.Interface, metadata.Interface, client.Reader, []byte, bootstrap.FreshFleetTarget) error
 	install func(context.Context, *rest.Config, []byte, bootstrap.FreshFleetTarget, bootstrap.FreshFleetAuthority) ([]byte, string, error)
+	repair  func(context.Context, *rest.Config, bootstrap.KernelRepair, func(context.Context) error) error
 }
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr,
-		deps{connect: connect, check: bootstrap.CheckFreshFleet, install: bootstrap.InstallFreshFleet}))
+		deps{connect: connect, check: bootstrap.CheckFreshFleet, install: bootstrap.InstallFreshFleet, repair: bootstrap.RepairFreshKernel}))
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
-	if len(args) != 2 || args[0] != "check" && args[0] != "install" {
-		fmt.Fprintln(stderr, "usage: fresh-install check|install <pins.json>")
+	if len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" {
+		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair <pins.json>")
 		return 2
 	}
 	fail := func(stage string, err error) int {
@@ -81,6 +83,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d 
 	raw, err := os.ReadFile(args[1])
 	if err != nil {
 		return fail("pins", errors.New("cannot read pins file"))
+	}
+	if args[0] == "repair" {
+		return repair(raw, getenv, stdout, stderr, d)
 	}
 	p, err := parsePins(raw, getenv)
 	if err != nil {
