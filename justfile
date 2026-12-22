@@ -56,3 +56,13 @@ generate:
   # gitignored and absent in-cluster, and Go embed cannot reach a parent dir.
   cp tacplus/registry.json pkg/bootstrap/registry.json
   go mod tidy
+
+# The fresh-install binary the protected SeaTrials install job runs (#98), from a clean checkout of the merged
+# commit in the build image tacplus.lock pins. Reproducible given the same generated registry: `generate`
+# resolves it at build time, so its sha256 is printed with the binary's. The build refuses a Go other than the
+# one go.mod names and a generate that changed go.mod or go.sum.
+fresh-install: generate
+  git diff --exit-code go.mod go.sum
+  test "$(GOTOOLCHAIN=local go env GOVERSION)" = "go$(awk '$1 == "go" {print $2}' go.mod)"
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags="-s -w" -o bin/fresh-install-linux-amd64 ./cmd/fresh-install
+  sha256sum bin/fresh-install-linux-amd64 pkg/bootstrap/registry.json

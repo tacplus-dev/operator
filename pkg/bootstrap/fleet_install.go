@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
 
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
@@ -52,38 +54,48 @@ type FreshFleetTarget struct {
 	PreservedEdgeUID                                           types.UID
 }
 
-// FreshFleetAuthority is supplied by the independent installation supervisor.
+// FreshFleetAuthority is supplied by the supervisor: the protected pipeline
+// job that runs cmd/fresh-install with reviewed pins.
 type FreshFleetAuthority struct {
 	Fence      func(context.Context) error
 	Retain     func(ctx context.Context, receiptUID, configSHA256 string) error
 	BeforeHelm func(ctx context.Context, receiptUID, configSHA256 string) error
 }
 
-// InstallFreshFleet is for the protected supervisor, never a CLI command.
-// The supervisor must maintain exclusive control and traffic fencing even
-// after failure. Retain must durably confirm the receipt before initialization.
-// BeforeHelm authorizes the admission transition after marker verification.
+// InstallFreshFleet is called only by the protected pipeline job that
+// supervises a fresh installation (cmd/fresh-install). That job is the
+// supervisor: it pins every identity in reviewed input, bounds the run with
+// its deadline, and is the only writer while it runs. How other writers and
+// traffic are kept out, during the run and after a failure, is the job's
+// operational decision; this library cannot observe it. Fence must refuse
+// once the job can no longer vouch for that, at the latest at its deadline.
+// Retain must durably confirm the receipt before initialization.
+// BeforeHelm confirms the established marker, claim, receipt and retained
+// record before any Helm write.
 // Both receive the same receipt UID and lowercase hex SHA256 of the bound document.
-// A failed transition requires owner reconciliation under continued exclusion.
+// A failure leaves a partial installation that a reviewed reconcile job removes.
 // Return the sensitive document and receipt UID only on verified success.
 func InstallFreshFleet(ctx context.Context, config *rest.Config, source []byte, target FreshFleetTarget,
 	auth FreshFleetAuthority,
 ) ([]byte, string, error) {
-	a := cloudInstall{
+	a := target.install()
+	a.fence, a.retain, a.beforeHelm = auth.Fence, auth.Retain, auth.BeforeHelm
+	return a.installFleet(ctx, config, source, target.PreservedEdgeUID)
+}
+
+func (target FreshFleetTarget) install() cloudInstall {
+	return cloudInstall{
 		clusterUID: target.ClusterUID, owner: target.OwnerNamespace, ownerUID: target.OwnerNamespaceUID,
 		projectID: target.ProjectID, pipelineID: target.PipelineID, class: target.StorageClass,
 		classUID: target.StorageClassUID, driverUID: target.DriverUID,
 		target: kernelReceipt{cluster: target.ClusterID, namespace: target.Namespace, namespaceUID: target.NamespaceUID,
 			installation: target.InstallationID, driver: target.Driver},
-		fence: auth.Fence, retain: auth.Retain, beforeHelm: auth.BeforeHelm,
 	}
-	return a.installFleet(ctx, config, source, target.PreservedEdgeUID)
 }
 
-// installFleet is for the protected supervisor only. It holds the continuous
-// fence through the entire operation, including uncertain Helm writes. No CLI
-// switch or observation can substitute for that authority. Never upgrade,
-// roll back or uninstall an existing release here.
+// installFleet runs under the protected pipeline job's authority. The fence
+// is checked before every write, including uncertain Helm writes. Never
+// upgrade, roll back or uninstall an existing release here.
 func (a cloudInstall) installFleet(ctx context.Context, config *rest.Config, source []byte, edgeUID types.UID) ([]byte, string, error) {
 	if _, ok := ctx.Deadline(); !ok || !a.validFreshTarget() || config == nil || ctx.Err() != nil || a.fence == nil || a.retain == nil || a.beforeHelm == nil || a.fence(ctx) != nil {
 		return nil, "", errors.New("missing protected installation authority")
@@ -160,41 +172,15 @@ func (a cloudInstall) installBound(ctx context.Context, r kernelReceipt, doc []b
 	if err := check(); err != nil {
 		return err
 	}
-	var staged freshRelease
-	if err := stageUniConfig(doc, true, &r, &staged); err != nil {
-		return errors.New("invalid bound installation document")
-	}
-	files := make([]*loader.BufferedFile, 0, len(staged.charts.Files))
-	for name, data := range staged.charts.Files {
-		files = append(files, &loader.BufferedFile{Name: name, Data: data})
-	}
-	ch, err := loader.LoadFiles(files)
-	if err != nil || ch.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" || len(ch.CRDObjects()) != 0 {
-		return errors.New("expected fleet-only chart")
-	}
 	guard := &freshGuard{ctx: ctx, namespace: r.namespace, edgeUID: f.edgeUID, reader: f.reader, check: check}
-	// Reject collisions, hooks and any other exposure before creating even
-	// the existing per-service inputs. Repeat the guard in the actual install.
-	preview := action.NewInstall(new(action.Configuration))
-	preview.ClientOnly, preview.DryRun, preview.SkipCRDs = true, true, true
-	preview.ReleaseName, preview.Namespace = "schematic", r.namespace
-	preview.PostRenderer = guard
-	rendered, err := preview.Run(ch, staged.values)
-	if err != nil || len(rendered.Hooks) != 0 {
-		return errors.New("fresh fleet render refused")
+	staged, ch, err := a.previewFleet(ctx, r, doc, guard)
+	if err != nil {
+		return err
 	}
-	// The ordinary reconciler syncs ServiceSecretsFor inputs outside Helm.
-	// The fresh owner can only create them and cannot adopt or update an old
-	// Secret. Stop on an ambiguous response and leave recovery to the owner.
 	secrets := a.client.CoreV1().Secrets(r.namespace)
-	for name := range staged.secrets {
-		if _, err := secrets.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			return errors.New("expected absent service input")
-		}
-	}
 	if a.beforeHelm == nil || check() != nil ||
 		a.beforeHelm(ctx, r.receiptUID, configDigest(doc)) != nil || check() != nil {
-		return errors.New("fresh fleet admission transition unconfirmed")
+		return errors.New("established installation unconfirmed before Helm")
 	}
 	for name, data := range staged.secrets {
 		if err := check(); err != nil {
@@ -227,6 +213,46 @@ func (a cloudInstall) installBound(ctx context.Context, r kernelReceipt, doc []b
 	return nil
 }
 
+// previewFleet renders the bound document exactly as the install will and
+// refuses collisions, hooks, exposure and existing service inputs. It only reads.
+func (a cloudInstall) previewFleet(ctx context.Context, r kernelReceipt, doc []byte, guard *freshGuard) (freshRelease, *chart.Chart, error) {
+	var staged freshRelease
+	if err := stageUniConfig(doc, true, &r, &staged); err != nil {
+		return staged, nil, errors.New("invalid bound installation document")
+	}
+	files := make([]*loader.BufferedFile, 0, len(staged.charts.Files))
+	for name, data := range staged.charts.Files {
+		files = append(files, &loader.BufferedFile{Name: name, Data: data})
+	}
+	ch, err := loader.LoadFiles(files)
+	if err != nil || ch.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" || len(ch.CRDObjects()) != 0 {
+		return staged, nil, errors.New("expected fleet-only chart")
+	}
+	// Reject collisions, hooks and any other exposure before creating even
+	// the existing per-service inputs. Repeat the guard in the actual install.
+	preview := action.NewInstall(new(action.Configuration))
+	preview.ClientOnly, preview.DryRun, preview.SkipCRDs = true, true, true
+	preview.ReleaseName, preview.Namespace = "schematic", r.namespace
+	preview.PostRenderer = guard
+	rendered, err := preview.Run(ch, staged.values)
+	if err != nil || len(rendered.Hooks) != 0 {
+		// A Helm error can quote rendered values. Name only the guard's refusal.
+		if guard.refused != nil {
+			return staged, nil, fmt.Errorf("fresh fleet render refused: %w", guard.refused)
+		}
+		return staged, nil, errors.New("fresh fleet render refused")
+	}
+	// The ordinary reconciler syncs ServiceSecretsFor inputs outside Helm.
+	// The fresh owner can only create them and cannot adopt or update an old
+	// Secret. Stop on an ambiguous response and leave recovery to the owner.
+	for name := range staged.secrets {
+		if _, err := a.client.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			return staged, nil, fmt.Errorf("expected absent service input Secret/%s", name)
+		}
+	}
+	return staged, ch, nil
+}
+
 // Check the actual render. A previous release may have left objects carrying
 // matching Helm annotations. Only the independently pinned edge may survive.
 type freshGuard struct {
@@ -236,9 +262,16 @@ type freshGuard struct {
 	reader    client.Reader
 	check     func() error
 	edge      *corev1.Service
+	refused   error
 }
 
 func (g *freshGuard) Run(buf *bytes.Buffer) (*bytes.Buffer, error) {
+	out, err := g.run(buf)
+	g.refused = err
+	return out, err
+}
+
+func (g *freshGuard) run(buf *bytes.Buffer) (*bytes.Buffer, error) {
 	g.edge = nil
 	for _, raw := range releaseutil.SplitManifests(buf.String()) {
 		var obj metav1.PartialObjectMetadata
@@ -269,8 +302,9 @@ func (g *freshGuard) Run(buf *bytes.Buffer) (*bytes.Buffer, error) {
 		default:
 			return nil, errors.New("unexpected fleet resource kind")
 		}
+		kind, name := obj.Kind, obj.GetName()
 		if err := g.reader.Get(g.ctx, client.ObjectKeyFromObject(&obj), &obj); !apierrors.IsNotFound(err) {
-			return nil, errors.New("cannot confirm absence of prior fleet object")
+			return nil, fmt.Errorf("cannot confirm absence of prior fleet object %s/%s", kind, name)
 		}
 	}
 	if err := g.checkPreserved(); err != nil {
