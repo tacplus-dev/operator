@@ -530,7 +530,12 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, sc *Service
 		return nil, fmt.Errorf("initialising helm action config: %w", err)
 	}
 	actionCfg.Releases.MaxHistory = 10
+	return r.ApplyCharts(ctx, actionCfg, charts, sc)
+}
 
+// ApplyCharts is apply on an initialised Helm configuration.
+func (r *Reconciler) ApplyCharts(ctx context.Context, actionCfg *action.Configuration, charts *helm.Charts, sc *ServiceConfigs) (*helmrelease.Release, error) {
+	ns := r.namespace()
 	buffered := make([]*helmloader.BufferedFile, 0, len(charts.Files))
 	for name, data := range charts.Files {
 		buffered = append(buffered, &helmloader.BufferedFile{
@@ -544,18 +549,28 @@ func (r *Reconciler) apply(ctx context.Context, charts *helm.Charts, sc *Service
 		return nil, fmt.Errorf("loading helm chart from memory: %w", err)
 	}
 
+	svcValues := map[string]interface{}{}
+	if sc != nil && sc.Values != nil {
+		svcValues = sc.Values
+	}
 	// Reject another line before even creating or pruning tenant namespaces.
 	// Recheck in applyRelease because namespace readiness can take minutes.
-	if _, err := LatestOrdinaryRelease(actionCfg, ch); err != nil && err != helmdriver.ErrReleaseNotFound {
+	if _, _, err := latestRelease(actionCfg, ch, ns, svcValues); err != nil && err != helmdriver.ErrReleaseNotFound {
 		return nil, err
 	}
 	tenantsRead, err := r.SyncTenantNamespaces(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	svcValues := map[string]interface{}{}
-	if sc != nil && sc.Values != nil {
-		svcValues = sc.Values
+	// Kernel refusing the read may still upgrade an ordinary release. Taking
+	// over the installer's needs the records themselves. sc is set here: its
+	// values gave the installation binding that a takeover requires.
+	_, takeover, err := latestRelease(actionCfg, ch, ns, svcValues)
+	if err != nil && err != helmdriver.ErrReleaseNotFound {
+		return nil, err
+	}
+	if takeover && !sc.TenantsComplete {
+		tenantsRead = false
 	}
 	if err := r.applyRelease(ctx, actionCfg, ch, ns, svcValues, tenantsRead); err != nil || !tenantsRead {
 		return nil, err
@@ -582,6 +597,62 @@ func ordinaryFleetChart(ch *helmchart.Chart) bool {
 	}
 	_, owned := ch.Metadata.Annotations["tacplus.dev/ownership"]
 	return !owned
+}
+
+// latestRelease is LatestOrdinaryRelease, except that it also returns the
+// latest revision while the ordinary chart ch may take over the fresh
+// installer's release: a deployed fleet-v1 release in the same namespace and on
+// the same line, whose kernel runs with the installation binding that vals give
+// the next one. An ordinary attempt that failed or was cut short over that
+// release, with the same namespace, line and binding, is still a takeover.
+// There is no way back.
+func latestRelease(cfg *action.Configuration, ch *helmchart.Chart, ns string, vals map[string]interface{}) (latest *helmrelease.Release, takeover bool, err error) {
+	latest, err = LatestOrdinaryRelease(cfg, ch)
+	if err == helmdriver.ErrReleaseNotFound || !ordinaryFleetChart(ch) {
+		return nil, false, err
+	}
+	history, histErr := cfg.Releases.History(releaseName)
+	if histErr != nil {
+		return nil, false, histErr
+	}
+	releaseutil.Reverse(history, releaseutil.SortByRevision)
+	next := kernelInstallation(vals)
+	// Whether an ordinary revision may have completed, which ends the takeover.
+	// A cut short replay reads the same, but none has while the installer's
+	// revision is still deployed.
+	completed := false
+	for i, rel := range history {
+		meta := rel.Chart.Metadata
+		if next == nil || rel.Namespace != ns || meta.AppVersion == "" || meta.AppVersion != ch.Metadata.AppVersion ||
+			!proto.Equal(kernelInstallation(rel.Config), next) {
+			break
+		}
+		if meta.Annotations["tacplus.dev/ownership"] == "fleet-v1" {
+			// Helm supersedes it shortly before the attempt is complete.
+			if rel.Info.Status == helmrelease.StatusDeployed || i > 0 && !completed && revisionCompleted(rel) {
+				return history[0], true, nil
+			}
+			break
+		}
+		// Only unfinished ordinary attempts may lie over the installer's.
+		if !ordinaryFleetChart(rel.Chart) || rel.Info.Status == helmrelease.StatusDeployed {
+			break
+		}
+		completed = completed || revisionCompleted(rel)
+	}
+	return latest, false, err
+}
+
+// kernelInstallation is the installation the kernel deployed with vals is
+// bound to, or nil. Only a fleet of one kernel has one.
+func kernelInstallation(vals map[string]interface{}) *protoKernel.KernelInstallation {
+	kernel, _ := vals["kernel0"].(map[string]interface{})
+	config, _ := kernel["config"].(string)
+	k, err := protoKernel.ConfigFromBytes([]byte(config))
+	if err != nil {
+		return nil
+	}
+	return k.GetInstallation()
 }
 
 // LatestOrdinaryRelease checks chart ownership and the MAJOR-MINOR series.
@@ -630,7 +701,7 @@ func LatestOrdinaryRelease(cfg *action.Configuration, ch *helmchart.Chart) (*hel
 // release that does not exist yet is installed all the same: on a fresh
 // cluster kernel, and so its records, exists only once it is.
 func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configuration, ch *helmchart.Chart, ns string, svcValues map[string]interface{}, tenantsRead bool) error {
-	latest, histErr := LatestOrdinaryRelease(actionCfg, ch)
+	latest, takeover, histErr := latestRelease(actionCfg, ch, ns, svcValues)
 
 	switch {
 	case histErr == helmdriver.ErrReleaseNotFound:
@@ -641,10 +712,12 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 	case histErr != nil:
 		return fmt.Errorf("querying helm release history: %w", histErr)
 	default:
-		if recovered, err := recoverStalePendingRelease(actionCfg, latest, r.log); err != nil {
-			return err
-		} else if recovered {
-			return nil
+		if !takeover {
+			if recovered, err := recoverStalePendingRelease(actionCfg, latest, r.log); err != nil {
+				return err
+			} else if recovered {
+				return nil
+			}
 		}
 		if !tenantsRead {
 			r.log.Info("helm release left unchanged until kernel's tenant records are read",
@@ -652,6 +725,9 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 				zap.Int("version", latest.Version),
 			)
 			return nil
+		}
+		if takeover && latest.Info.Status.IsPending() {
+			return r.finishTakeover(actionCfg, latest)
 		}
 		if err := r.removeKernelHotfixDrift(ctx, ns); err != nil {
 			return fmt.Errorf("removing kernel hotfix drift: %w", err)
@@ -666,7 +742,8 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 		if err := SyncServiceSecrets(ctx, r.apiReader, r.client, ns, r.ServiceSecrets, false); err != nil {
 			return err
 		}
-		if latest.Info.Status == helmrelease.StatusDeployed && latest.Manifest == desired {
+		// A takeover changes the chart's owner even when no object changes.
+		if !takeover && latest.Info.Status == helmrelease.StatusDeployed && latest.Manifest == desired {
 			r.log.Debug("helm release unchanged, skipping upgrade",
 				zap.String("release", latest.Name),
 				zap.Int("version", latest.Version),
@@ -678,6 +755,24 @@ func (r *Reconciler) applyRelease(ctx context.Context, actionCfg *action.Configu
 		}
 		return r.helmUpgrade(actionCfg, ch, svcValues)
 	}
+}
+
+// finishTakeover applies the revision of a takeover that was cut short again.
+// Rolling back to the installer's release would delete the tenants' workloads
+// and Stratum claims it created.
+func (r *Reconciler) finishTakeover(cfg *action.Configuration, latest *helmrelease.Release) error {
+	if stale, age := isStalePendingRelease(latest, time.Now()); !stale {
+		return fmt.Errorf("helm release %s revision %d is %s for %s; waiting before recovery",
+			latest.Name, latest.Version, latest.Info.Status, age.Truncate(time.Second))
+	}
+	r.log.Warn("finishing an interrupted takeover", zap.String("release", latest.Name), zap.Int("version", latest.Version))
+	replay := action.NewRollback(cfg)
+	replay.Version = latest.Version
+	replay.MaxHistory = 10
+	if err := replay.Run(latest.Name); err != nil {
+		return fmt.Errorf("finishing the takeover of revision %d: %w", latest.Version, err)
+	}
+	return nil
 }
 
 // RecoverStalePendingRelease recovers the named release when its latest

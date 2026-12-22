@@ -94,8 +94,9 @@ type TagResolver interface {
 
 // Generator builds Helm charts from an OperatorConfig.
 type Generator struct {
-	// Set before the first render, even under WaitForFirstConsumer. Never
-	// change this mode later. The claim template is immutable.
+	// Set before the first render, even under WaitForFirstConsumer. The claim
+	// template is immutable: the ordinary chart may only follow this one for a
+	// kernel with the same installation binding, which renders the same claim.
 	fleetOnly bool
 	// series is the image series derived from the operator binary, e.g. "1-2".
 	series string

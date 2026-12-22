@@ -60,6 +60,12 @@ For a new deployment with one Kernel, pin a Kernel that supports `Config.install
 
 Retain both values on restart. The chart requires a ReadWriteOncePod claim and mounts the installer-owned `kernel-installation` marker read-only. The marker alone supplies the phase. Rendering never creates or promotes it. The binding leaves tenant ownership unchanged. Supply it before the first render because the claim template is immutable.
 
+## Taking over a fresh installation
+
+`cmd/fresh-install` leaves the Helm release `schematic` without tenant workloads and marked `tacplus.dev/ownership: fleet-v1`. The in-cluster operator takes that release over in its first upgrade, which adds the tenants' workloads and leaves an ordinary release. It does so only from the installer's deployed revision, in the same namespace and on the same release line, once it has read kernel's tenant records (the release of a kernel that refuses the read is not taken over), and when `installation.installation_id` and `installation.volume_id` in the document equal those the installed kernel runs with. There is no way back, and the `apply` command still refuses the installer's release. If the first upgrade fails, the operator tries it again under the same conditions, and one cut short is applied again after five minutes. Never `helm rollback` to the `fleet-v1` revision: that deletes the tenants' workloads and with them their Stratum volume claims.
+
+The installer's source document carries no binding, so give the ordinary document the installer's: add both values to `services/kernel.yaml` before starting the operator. Without them the operator refuses the release. Otherwise start it from the document that was installed, with its delegates and certificates in it. The operator mints a certificate the document lacks, and unlike the installer it adds no missing delegate, so an incomplete document changes the kernel's configuration and restarts it. If the kernel image was repaired in between, pin the repaired digest first: the takeover renders the document's image, so without the pin it puts the broken one back.
+
 ## Personal account signups
 
 Set `people_signups_paused: true` in `services/kernel.yaml` to pause personal account creation. Existing accounts can still sign in. The default is false. A change takes effect when Kernel starts with the updated fleet document. The chart no longer mounts a runtime override ConfigMap.
