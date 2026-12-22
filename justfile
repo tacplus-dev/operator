@@ -58,11 +58,11 @@ generate:
   go mod tidy
 
 # The fresh-install binary the protected SeaTrials install job runs (#98), from a clean checkout of the merged
-# commit in the build image tacplus.lock pins. Reproducible given the same generated registry: `generate`
+# commit in the build image tacplus.lock pins, for the cluster's arm64 nodes, where that job runs. Reproducible given the same generated registry: `generate`
 # resolves it at build time, so its sha256 is printed with the binary's. The build refuses a Go other than the
 # one go.mod names and a generate that changed go.mod or go.sum.
 fresh-install: generate
   git diff --exit-code go.mod go.sum
   test "$(GOTOOLCHAIN=local go env GOVERSION)" = "go$(awk '$1 == "go" {print $2}' go.mod)"
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags="-s -w" -o bin/fresh-install-linux-amd64 ./cmd/fresh-install
-  sha256sum bin/fresh-install-linux-amd64 pkg/bootstrap/registry.json
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOFLAGS=-mod=readonly GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags="-s -w" -o bin/fresh-install-linux-arm64 ./cmd/fresh-install
+  sha256sum bin/fresh-install-linux-arm64 pkg/bootstrap/registry.json
