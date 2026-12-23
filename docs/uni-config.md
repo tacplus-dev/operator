@@ -68,7 +68,7 @@ The installer's source document carries no binding, so give the ordinary documen
 
 ## Correcting a failed kernel image
 
-`fresh-install repair <pins.json>` replaces the kernel image of a fresh installation, before or after the takeover, without contacting kernel. Like `install` it runs as a protected pipeline job that is the only writer of the release. Its pins (`repairPins` in `cmd/fresh-install/repair.go`) name the installation as its receipt records it, the current Helm revision and image, and the approved digest in the same repository. It writes only the kernel StatefulSet and the Helm record, and deletes `kernel-0` if that pod is not Ready and still has the old image. It passes once `kernel-0` runs the corrected revision. Tenant objects are not written, even where they differ from the chart.
+`fresh-install repair <pins.json>` replaces the kernel image of a fresh installation, before or after the takeover, without contacting kernel. Like `install` it runs as a protected pipeline job that is the only writer of the release. Its pins (`repairPins` in `cmd/fresh-install/repair.go`) name the installation as its receipt records it, the current Helm revision and image, and the approved digest in the same repository. `project_id` and `pipeline_id` are the repair job's own. `install_project_id` and `install_pipeline_id`, both required, are the installing job's, as in the receipt, so the repair may run in another GitLab project than the installation did. It writes only the kernel StatefulSet and the Helm record, and deletes `kernel-0` if that pod is not Ready and still has the old image. It passes once `kernel-0` runs the corrected revision. Tenant objects are not written, even where they differ from the chart.
 
 Do it in this order:
 
@@ -79,7 +79,7 @@ Do it in this order:
 
 The repair refuses while an operator Deployment in the fleet's namespace has replicas or a pod of it exists, and when the `uni-config` Secret is missing or does not name the approved image. Without an in-cluster operator, step 2 still applies: the next deployment renders that document. If the job is interrupted, retry it in the same pipeline with the same pins. It waits, up to its deadline, until an update that was cut short is five minutes old and then applies it again. Keep the operator stopped until the repair has passed, because it would roll such an update back.
 
-The repair starts from a deployed revision. If the latest one failed for another reason than an interrupted repair, it refuses. It also refuses to go on when, after its own update, the live kernel StatefulSet has another image than the release: something else wrote it.
+The repair starts from a deployed revision. If the latest revision is neither that one nor an attempt of the same repair, it refuses. Each attempt that reaches Helm adds a revision, and the repair adds at most nine to the pinned one. When the ninth has failed too, it refuses for good, and correcting the release needs a reviewed decision outside this command. It also refuses to go on when, after its own update, the live kernel StatefulSet has another image than the release: something else wrote it.
 
 ## Personal account signups
 

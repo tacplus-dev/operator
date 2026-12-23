@@ -25,8 +25,9 @@ const (
 )
 
 const validRepair = `{
-  "project_id": "10000001",
+  "project_id": "20000002",
   "pipeline_id": "3250000000",
+  "install_project_id": "10000001",
   "install_pipeline_id": "3240000000",
   "kube_system_uid": "a1c559ba-1111-4663-a29d-ea88b680fa01",
   "namespace": "tac-seatrials",
@@ -45,9 +46,9 @@ const validRepair = `{
   "deadline_seconds": 1500
 }`
 
-// The repair job names a later pipeline than the installation's. It changes
-// nothing until the receipt, its retained record, the volume and the marker
-// are the pinned installation's.
+// The repair job runs in another project and a later pipeline than the
+// installation's. It changes nothing until the receipt, its retained record,
+// the volume and the marker are the pinned installation's.
 func TestRepair(t *testing.T) {
 	other := "11111111-2222-4333-8444-555555555555"
 	for name, tc := range map[string]struct {
@@ -62,6 +63,9 @@ func TestRepair(t *testing.T) {
 		"other-pipeline":    {from: "3240000000", to: "3230000000", stage: "repair", denied: true},
 		"other-namespace":   {from: "b256ea1e-2222-4913-98cb-3c5c8de68b02", to: other, stage: "repair", denied: true},
 		"other-records":     {from: "example-install-records", to: "other-install-records", stage: "repair", denied: true},
+		"other-project":     {from: `"install_project_id": "10000001"`, to: `"install_project_id": "20000002"`, stage: "repair", denied: true},
+		"not-this-project":  {from: `"project_id": "20000002"`, to: `"project_id": "10000001"`, stage: "pins"},
+		"no-project":        {from: "  \"install_project_id\": \"10000001\",\n", to: "", stage: "pins"},
 		"not-this-pipeline": {from: "3250000000", to: "3240000000", stage: "pins"},
 		"unknown-member":    {from: `"helm_revision"`, to: `"revision"`, stage: "pins"},
 		"no-receipt":        {from: receiptUID, to: "", stage: "pins"},
@@ -99,7 +103,7 @@ func TestRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			code := run([]string{"repair", path}, jobEnv(map[string]string{"CI_PIPELINE_ID": "3250000000"}), &stdout, &stderr, d)
+			code := run([]string{"repair", path}, jobEnv(map[string]string{"CI_PROJECT_ID": "20000002", "CI_PIPELINE_ID": "3250000000"}), &stdout, &stderr, d)
 			if tc.stage == "" {
 				if code != 0 || repairs != 1 || !strings.Contains(stdout.String(), "PASS repair receipt_uid="+receiptUID+" from_revision=2 image="+approvedImage) || stderr.Len() != 0 {
 					t.Fatalf("repair failed: %d\n%s\n%s", code, &stdout, &stderr)
