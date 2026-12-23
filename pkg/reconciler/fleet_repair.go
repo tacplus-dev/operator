@@ -36,6 +36,9 @@ var (
 	ErrRepairPending     = errors.New("an earlier attempt of this repair is still pending")
 )
 
+// repairAttempts bounds the revisions one repair adds to the pinned one.
+const repairAttempts = 9
+
 // RepairKernelImage runs the guarded one-shot repair with a direct client.
 // No controller, cache, tenant directory or service config provider is started.
 func RepairKernelImage(ctx context.Context, cfg *action.Configuration, kube client.Client, log *zap.Logger,
@@ -57,7 +60,7 @@ func (r *Reconciler) repairKernelImage(ctx context.Context, cfg *action.Configur
 		return err
 	}
 	observed := prev.Version
-	resume := version > 0 && observed > version && observed-version < 10
+	resume := version > 0 && observed > version && observed-version <= repairAttempts
 	if resume {
 		prev, err = cfg.Releases.Get(releaseName, version)
 		if err != nil {
@@ -181,6 +184,9 @@ func (r *Reconciler) repairKernelImage(ctx context.Context, cfg *action.Configur
 			if status != release.StatusFailed && !(stale && pending) {
 				return errors.New("not a failed or abandoned repair")
 			}
+		}
+		if observed-version == repairAttempts {
+			return errors.New("every attempt from the pinned revision failed")
 		}
 		// Replay the interrupted correction itself. Rolling back to the last
 		// successful release would reinstall the broken Kernel.

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -369,6 +370,31 @@ func TestRepairFinishesOwnAttempt(t *testing.T) {
 	}
 	if !slices.Equal(f.helm.objects, []string{"StatefulSet/tac-prod/kernel"}) || !f.failedPodGone(t) || f.tenantObjects(t) != f.tenants {
 		t.Fatalf("the replay wrote %v", f.helm.objects)
+	}
+}
+
+// The ninth attempt from the pinned revision still passes, and passes again when
+// repeated. There is no tenth.
+func TestRepairLimitsAttempts(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	for failed, want := range map[int]string{8: "", 9: "every attempt from the pinned revision failed"} {
+		t.Run(strconv.Itoa(failed), func(t *testing.T) {
+			f := newBrokenFleet(t, true)
+			f.helm.err = errors.New("refused")
+			for range failed {
+				if err := f.correct(t); err == nil {
+					t.Fatal("ignored the failure")
+				}
+			}
+			f.helm.err = nil
+			for range 2 {
+				err := f.correct(t)
+				last := f.last(t)
+				if want == "" && (err != nil || last.Info.Status != release.StatusDeployed) || want != "" && (err == nil || err.Error() != want) || last.Version != f.revision+9 {
+					t.Fatalf("after %d failed attempts, revision %d is %s: %v", failed, last.Version, last.Info.Status, err)
+				}
+			}
+		})
 	}
 }
 

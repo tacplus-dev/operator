@@ -21,10 +21,11 @@ import (
 // job, the installation as its receipt records it, and the approved change.
 // No other field is accepted. Values that name the
 // installation are compared with the receipt, its retained record and the
-// live volume and marker, so a wrong or missing one is refused there.
+// live volume and marker, so a wrong one is refused there.
 type repairPins struct {
 	ProjectID         string `json:"project_id"`
 	PipelineID        string `json:"pipeline_id"`
+	InstallProjectID  string `json:"install_project_id"`
 	InstallPipelineID string `json:"install_pipeline_id"`
 	KubeSystemUID     string `json:"kube_system_uid"`
 	Namespace         string `json:"namespace"`
@@ -46,7 +47,7 @@ type repairPins struct {
 // installation is the pins the installation ran with, as far as its receipt
 // records them.
 func (p repairPins) installation() pins {
-	return pins{ProjectID: p.ProjectID, PipelineID: p.InstallPipelineID, KubeSystemUID: p.KubeSystemUID,
+	return pins{ProjectID: p.InstallProjectID, PipelineID: p.InstallPipelineID, KubeSystemUID: p.KubeSystemUID,
 		Namespace: p.Namespace, NamespaceUID: p.NamespaceUID, OwnerNamespace: p.OwnerNamespace, OwnerNamespaceUID: p.OwnerNamespaceUID,
 		StorageClass: p.StorageClass, Driver: p.Driver, InstallationID: p.InstallationID, ReceiptPrefix: p.ReceiptPrefix}
 }
@@ -68,6 +69,9 @@ func repair(raw []byte, getenv func(string) string, stdout, stderr io.Writer, d 
 	}
 	if !time.Now().Before(deadline) {
 		return fail("pins", errors.New("the job's deadline has already passed"))
+	}
+	if !positive(p.InstallProjectID) {
+		return fail("pins", errors.New("install_project_id must be a positive decimal ID"))
 	}
 	if !uuidPattern.MatchString(p.ReceiptUID) || !sha256hex.MatchString(p.ConfigSHA256) {
 		return fail("pins", errors.New("receipt_uid must be a lowercase UUID and config_sha256 a lowercase hex sha256"))
