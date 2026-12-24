@@ -226,7 +226,7 @@ func (c takeover) reconcile(t *testing.T, doc []byte, fetch func(context.Context
 func (c takeover) live(t *testing.T) string {
 	t.Helper()
 	var out strings.Builder
-	for _, list := range []client.ObjectList{&corev1.ConfigMapList{}, &corev1.SecretList{}, &corev1.PersistentVolumeClaimList{}, &appsv1.StatefulSetList{}} {
+	for _, list := range []client.ObjectList{&dpv1.TenantNamespaceList{}, &corev1.ConfigMapList{}, &corev1.SecretList{}, &corev1.PersistentVolumeClaimList{}, &appsv1.StatefulSetList{}} {
 		if err := c.kube.List(t.Context(), list); err != nil {
 			t.Fatal(err)
 		}
@@ -271,11 +271,36 @@ func (c takeover) last(t *testing.T) *release.Release {
 	return rel
 }
 
+// The same bound document goes through ordinary startup and the fresh
+// installer. Tenant-owned Coop makes the choice observable even though
+// startup validation discards its rendered chart.
+func TestBoundDocumentStaging(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox", "coop")
+	r := fixtureReceipt()
+	r.namespace = "tac-prod"
+	doc := takeoverDocument(t, r, func(cfg *protoOperator.Config) {
+		withTenantServices(cfg)
+		home := cfg.TenantTypes[0]
+		home.Services = append(home.Services, "coop")
+	})
+	if err := validateUniConfigStartup(doc, true); err != nil {
+		t.Fatalf("ordinary startup with installation binding: %v", err)
+	}
+	if err := validateUniConfigForInstallation(doc, true, &r); err == nil || !strings.Contains(err.Error(), "fresh deployment does not support tenant-owned coop") {
+		t.Fatalf("expected fresh handoff refusal for the same binding, got %v", err)
+	}
+}
+
 func TestFreshSharedCoop(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	r := fixtureReceipt()
 	r.namespace = "tac-prod"
-	fleet := installTakeover(t, r, takeoverDocument(t, r, withTenantServices), false).last(t)
+	doc := takeoverDocument(t, r, withTenantServices)
+	c := installTakeover(t, r, doc, false)
+	fleet := c.last(t)
+	if got := fleetKernelConfig(t, fleet.Config).GetTenantNamespaceDeployment(); got != "prod" {
+		t.Fatalf("fresh Kernel namespace owner = %q, want prod", got)
+	}
 	objects := manifestObjects(t, fleet)
 	if objects["ServiceAccount/tac-prod/coop"] == "" {
 		t.Fatal("missing shared Coop identity")
@@ -312,6 +337,31 @@ func TestFreshSharedCoop(t *testing.T) {
 				t.Errorf("%s pigeons Service missing %q", tenant.GetName(), want)
 			}
 		}
+	}
+
+	// A newly approved tenant would require a real Create if sync ran.
+	tids := typedFixtureConfig().TenantIds
+	tids["zeta"] = "z1y2x3w4"
+	before, version := c.live(t), fleet.Version
+	c.kube = interceptor.NewClient(c.kube.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*dpv1.TenantNamespace); ok {
+				t.Fatalf("attempted to create TenantNamespace %s during fresh refusal", obj.GetName())
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*dpv1.TenantNamespace); ok {
+				t.Fatalf("attempted to delete TenantNamespace %s during fresh refusal", obj.GetName())
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	})
+	if err := c.reconcile(t, doc, tenantDirectory(tids)); err == nil || err.Error() != "ordinary reconciliation cannot change an owner-managed release" {
+		t.Fatalf("expected fresh ownership refusal, got %v", err)
+	}
+	if c.last(t).Version != version || c.live(t) != before {
+		t.Fatal("fresh refusal changed the release or live objects")
 	}
 }
 
@@ -369,6 +419,7 @@ func TestOrdinaryOperatorRefusesKernelProvisioning(t *testing.T) {
 					t.Fatalf("expected CLI ownership refusal, got %v", err)
 				}
 			}
+			cluster := c
 			c.kube = interceptor.NewClient(c.kube.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if _, ok := list.(*dpv1.TenantNamespaceList); ok {
@@ -377,12 +428,12 @@ func TestOrdinaryOperatorRefusesKernelProvisioning(t *testing.T) {
 					return cl.List(ctx, list, opts...)
 				},
 			})
-			before, version := c.live(t), c.last(t).Version
+			before, version := cluster.live(t), c.last(t).Version
 			err := c.reconcile(t, doc, tenantDirectory(typedFixtureConfig().TenantIds))
 			if err == nil || !strings.Contains(err.Error(), "owner-managed release") {
 				t.Fatalf("expected ownership refusal, got %v", err)
 			}
-			if c.last(t).Version != version || c.live(t) != before {
+			if c.last(t).Version != version || cluster.live(t) != before {
 				t.Error("refused takeover changed the installation")
 			}
 		})
@@ -413,10 +464,10 @@ func TestFreshInstallerRefusesLegacyFleet(t *testing.T) {
 	}
 }
 
-// The ordinary operator, started from the document the fresh installer bound,
-// adds the tenants' workloads to the installed fleet and changes nothing the
-// installer made. Before it has read kernel's tenant records it does nothing.
-func TestOrdinaryOperatorTakesOverFreshFleet(t *testing.T) {
+// A legacy fleet has an installation receipt but leaves tenant namespaces
+// and Coop job RBAC to the ordinary operator. It does nothing until it
+// has read Kernel's tenant records.
+func TestOrdinaryOperatorTakesOverLegacyFleet(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	r := fixtureReceipt()
 	r.namespace = "tac-prod"
@@ -424,13 +475,22 @@ func TestOrdinaryOperatorTakesOverFreshFleet(t *testing.T) {
 	tids := typedFixtureConfig().TenantIds
 	c := installTakeover(t, r, doc, true)
 	installed, before := c.last(t), c.live(t)
+	k := fleetKernelConfig(t, installed.Config)
+	if k.GetInstallation().GetInstallationId() != r.installation || k.GetInstallation().GetVolumeId() != r.volumeUID || k.GetTenantNamespaceDeployment() != "" {
+		t.Fatal("expected a bound legacy fleet without Kernel namespace ownership")
+	}
+	// Ordinary staging validates this same bound document without opting
+	// into a fresh handoff. The upgrade below must retain Coop's grants.
+	if err := validateUniConfigStartup(doc, true); err != nil {
+		t.Fatal(err)
+	}
 	for name, code := range map[string]codes.Code{"unread": codes.Unavailable, "refused": codes.PermissionDenied} {
 		if err := c.reconcile(t, doc, func(context.Context) (*protoKernel.TenantDirectorySnapshot, error) {
 			return nil, status.Error(code, name)
 		}); err != nil {
 			t.Fatalf("%s tenant records: %v", name, err)
 		}
-		if c.last(t).Version != 1 {
+		if c.last(t).Version != 1 || c.live(t) != before {
 			t.Fatalf("took over with tenant records %s", name)
 		}
 	}
@@ -471,22 +531,33 @@ func TestOrdinaryOperatorTakesOverFreshFleet(t *testing.T) {
 	}
 	tids = maps.Clone(tids)
 	tids["zeta"] = "z1y2x3w4"
-	var ready dpv1.TenantNamespaceList
-	if err := pruneTestCluster(t, tids).List(t.Context(), &ready); err != nil {
-		t.Fatal(err)
-	}
-	for _, tn := range ready.Items {
-		if tn.Spec.Tid == tids["zeta"] {
-			tn.ResourceVersion = ""
-			if err := c.kube.Create(t.Context(), &tn); err != nil {
-				t.Fatal(err)
+	// Simulate DeploymentProxy reporting Ready only when the operator
+	// actually requests the namespace.
+	c.kube = interceptor.NewClient(c.kube.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if tn, ok := obj.(*dpv1.TenantNamespace); ok {
+				tn.Status.Namespace = deployment.TenantNamespace("prod", tn.Spec.Tid)
+				tn.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}
 			}
-		}
-	}
+			return cl.Create(ctx, obj, opts...)
+		},
+	})
 	if err := c.reconcile(t, doc, tenantDirectory(tids)); err != nil {
 		t.Fatal(err)
 	}
+	var created dpv1.TenantNamespace
+	if err := c.kube.Get(t.Context(), client.ObjectKey{Namespace: r.namespace, Name: tids["zeta"]}, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.Tid != tids["zeta"] || created.Annotations["tacplus.dev/tenant"] != "zeta" {
+		t.Fatal("operator created the wrong TenantNamespace for zeta")
+	}
 	later := manifestObjects(t, c.last(t))
+	for _, kind := range []string{"Role", "RoleBinding"} {
+		if later[kind+"/tac-prod-z1y2x3w4/coop-pigeons"] == "" {
+			t.Errorf("missing legacy Coop %s for newly approved tenant", kind)
+		}
+	}
 	if c.last(t).Version != 3 || later["StatefulSet/tac-prod-z1y2x3w4/stratum-zeta"] == "" {
 		t.Fatalf("revision %d has no Stratum for a tenant approved after the takeover", c.last(t).Version)
 	}

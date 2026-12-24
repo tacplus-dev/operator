@@ -125,7 +125,7 @@ type Generator struct {
 }
 
 // ForFreshHandoff keeps tenant workloads in the full render for Kernel.
-// The cluster pipeline and DeploymentProxy supply shared Coop's job RBAC.
+// Fresh installs require external job RBAC for shared Coop.
 // A legacy installation can also have a receipt, so opt in explicitly.
 func (g *Generator) ForFreshHandoff() *Generator {
 	c := *g
@@ -2029,9 +2029,10 @@ spec:
 `, pigeonsServiceName, ns, pigeonPodLabel))
 }
 
-// addPigeonResources lets the coop svc run pigeons in each tenant's namespace
-// (the coop's pigeons_namespace per tenant, #3): a tenant-owned coop instance
-// in its own tenant's, a shared coop in every tenant's. The tenant namespace
+// addPigeonResources renders a headless Service in each tenant namespace
+// where Coop runs pigeons. Legacy charts also grant job access to a tenant's
+// own Coop or to the shared Coop. Fresh installs rely on the pipeline to
+// configure DeploymentProxy to bind the shared Coop account. The tenant namespace
 // is deploymentproxy's, with its baseline already in place: no ingress from
 // outside, egress only to the namespace itself, DNS and tac-<deployment>, and
 // a quota. That is the isolation the pigeons namespace of before rendered for

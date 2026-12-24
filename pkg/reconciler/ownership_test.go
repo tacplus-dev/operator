@@ -60,6 +60,29 @@ func TestTakeoverNeedsAnOrdinaryChart(t *testing.T) {
 	}
 }
 
+func TestInstalledKernelNamespaceOwnershipBlocksTakeover(t *testing.T) {
+	const binding = "installation:\n  installation_id: 0abca429-c61d-4139-9351-ea885cca634f\n  volume_id: fb761a21-0c83-4e60-b2f9-4bd856ca936f\n"
+	legacy := map[string]any{"kernel0": map[string]any{"config": binding}}
+	enabled := map[string]any{"kernel0": map[string]any{"config": binding + "tenant_namespace_deployment: prod\n"}}
+	installed := releaseRevision(1, helmrelease.StatusDeployed, time.Now())
+	installed.Chart.Metadata.Annotations = map[string]string{"tacplus.dev/ownership": "fleet-v1"}
+	installed.Chart.Metadata.AppVersion, installed.Config = "3-0", legacy
+	next := generatedTestChart(t)
+	next.Metadata.AppVersion = "3-0"
+	cfg := stalePendingReleaseStorage(t, installed)
+	if _, takeover, err := latestRelease(cfg, next, installed.Namespace, legacy); err != nil || !takeover {
+		t.Fatalf("bound legacy fleet refused: %v", err)
+	}
+	// Change only tenant_namespace_deployment on the installed revision.
+	installed.Config = enabled
+	if err := cfg.Releases.Update(installed); err != nil {
+		t.Fatal(err)
+	}
+	if _, takeover, err := latestRelease(cfg, next, installed.Namespace, legacy); err == nil || takeover {
+		t.Fatal("took over a fleet with Kernel namespace ownership")
+	}
+}
+
 func TestInterruptedLegacyTakeoverRequiresOrdinaryValues(t *testing.T) {
 	const binding = "installation:\n  installation_id: 0abca429-c61d-4139-9351-ea885cca634f\n  volume_id: fb761a21-0c83-4e60-b2f9-4bd856ca936f\n"
 	legacy := map[string]any{"kernel0": map[string]any{"config": binding}}

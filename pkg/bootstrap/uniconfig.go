@@ -1022,6 +1022,9 @@ func validateUniConfigForInstallation(data []byte, inPod bool, want *kernelRecei
 	return stageUniConfig(data, inPod, want, nil)
 }
 
+// want is the fresh installer's expected binding. Ordinary startup passes
+// nil even for a bound legacy document. Only freshFleetRender sets the
+// namespace owner, after the full chart has supplied the tenant workloads.
 func stageUniConfig(data []byte, inPod bool, want *kernelReceipt, out *freshRelease) error {
 	uc, err := ParseUniConfig(data)
 	if err != nil {
