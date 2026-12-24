@@ -5,7 +5,10 @@ package bootstrap
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -213,6 +216,38 @@ func (a cloudInstall) installBound(ctx context.Context, r kernelReceipt, doc []b
 	return nil
 }
 
+// Helm's Secret driver stores base64-encoded gzipped release JSON. The
+// encoder is private, so compare this calculation to the driver in tests.
+func encodedReleaseSize(rel *release.Release) (int, error) {
+	data, err := json.Marshal(rel)
+	if err != nil {
+		return 0, err
+	}
+	var compressed bytes.Buffer
+	w, err := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := w.Write(data); err != nil {
+		return 0, err
+	}
+	if err := w.Close(); err != nil {
+		return 0, err
+	}
+	return base64.StdEncoding.EncodedLen(compressed.Len()), nil
+}
+
+func checkReleaseSize(rel *release.Release) error {
+	size, err := encodedReleaseSize(rel)
+	if err != nil {
+		return errors.New("cannot measure Helm release")
+	}
+	if size > corev1.MaxSecretSize {
+		return errors.New("Helm release exceeds the Kubernetes Secret size limit")
+	}
+	return nil
+}
+
 // previewFleet renders the bound document exactly as the install will and
 // refuses collisions, hooks, exposure and existing service inputs. It only reads.
 func (a cloudInstall) previewFleet(ctx context.Context, r kernelReceipt, doc []byte, guard *freshGuard) (freshRelease, *chart.Chart, error) {
@@ -241,6 +276,9 @@ func (a cloudInstall) previewFleet(ctx context.Context, r kernelReceipt, doc []b
 			return staged, nil, fmt.Errorf("fresh fleet render refused: %w", guard.refused)
 		}
 		return staged, nil, errors.New("fresh fleet render refused")
+	}
+	if err := checkReleaseSize(rendered); err != nil {
+		return staged, nil, err
 	}
 	// The ordinary reconciler syncs ServiceSecretsFor inputs outside Helm.
 	// The fresh owner can only create them and cannot adopt or update an old

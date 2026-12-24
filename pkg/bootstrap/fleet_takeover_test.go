@@ -104,7 +104,11 @@ func takeoverDocument(t *testing.T, r kernelReceipt, change func(*protoOperator.
 func legacyFleetValues(t *testing.T, values map[string]any) map[string]any {
 	t.Helper()
 	k := fleetKernelConfig(t, values)
+	// Legacy installs predate both the namespace owner and its workload bundles.
 	k.TenantNamespaceDeployment = ""
+	for _, tenant := range k.Tenants {
+		tenant.Workloads = nil
+	}
 	data, err := protoKernel.ConfigToYAML(k)
 	if err != nil {
 		t.Fatal(err)

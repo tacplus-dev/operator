@@ -883,9 +883,13 @@ spec:
 		{"busybox:1.36", pinned, []string{"busybox:1.36"}},
 		{pinned, "sample@sha256:short", []string{"sample@sha256:short"}},
 	} {
-		got, err := unpinnedImages(charts, "default", map[string]any{"init": tc.init, "service": tc.service})
-		if err != nil || !slices.Equal(got, tc.want) {
-			t.Errorf("unpinnedImages = %v, %v; want %v", got, err, tc.want)
+		_, err := renderPinnedChart(charts, "default", map[string]any{"init": tc.init, "service": tc.service})
+		if len(tc.want) == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if err == nil || err.Error() != "uni-config: images must be pinned by digest: "+strings.Join(tc.want, ", ") {
+			t.Errorf("pin validation = %v, want rejection for %v", err, tc.want)
 		}
 	}
 }

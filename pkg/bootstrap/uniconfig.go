@@ -1074,32 +1074,22 @@ func stageUniConfig(data []byte, inPod bool, want *kernelReceipt, out *freshRele
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)
 	}
-	if err := checkImagePins(charts, deployment.PlatformNamespace(cfg), ServiceConfigValues(dc)); err != nil {
+	manifest, err := renderPinnedChart(charts, deployment.PlatformNamespace(cfg), ServiceConfigValues(dc))
+	if err != nil {
 		return err
 	}
 	if want == nil {
 		return nil
 	}
-	charts, values, err := freshFleetRender(g, dc, *want)
+	charts, values, err := freshFleetRender(g, dc, *want, manifest)
 	if err != nil {
 		return err
 	}
-	if err := checkImagePins(charts, want.namespace, values); err != nil {
+	if _, err := renderPinnedChart(charts, want.namespace, values); err != nil {
 		return err
 	}
 	if out != nil {
 		*out = freshRelease{charts: charts, values: values, secrets: inputs}
-	}
-	return nil
-}
-
-func checkImagePins(charts *helm.Charts, namespace string, values map[string]any) error {
-	unpinned, err := unpinnedImages(charts, namespace, values)
-	if err != nil {
-		return err
-	}
-	if len(unpinned) > 0 {
-		return fmt.Errorf("uni-config: images must be pinned by digest: %s", strings.Join(unpinned, ", "))
 	}
 	return nil
 }
@@ -1115,16 +1105,14 @@ func ValidateUniConfigRecord(data []byte) error {
 
 var pinnedImage = regexp.MustCompile(`^[^@[:space:]]+@sha256:[0-9a-f]{64}$`)
 
-// Inspect the Pod templates Helm actually renders, including init containers.
-// A helper definition or unused value alone does not deploy an image.
-func unpinnedImages(charts *helm.Charts, namespace string, values map[string]any) ([]string, error) {
+func renderPinnedChart(charts *helm.Charts, namespace string, values map[string]any) (string, error) {
 	files := make([]*helmloader.BufferedFile, 0, len(charts.Files))
 	for name, data := range charts.Files {
 		files = append(files, &helmloader.BufferedFile{Name: name, Data: data})
 	}
 	ch, err := helmloader.LoadFiles(files)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	install := action.NewInstall(new(action.Configuration))
 	install.ReleaseName = "schematic"
@@ -1133,10 +1121,23 @@ func unpinnedImages(charts *helm.Charts, namespace string, values map[string]any
 	install.DryRun = true
 	rel, err := install.Run(ch, values)
 	if err != nil {
-		return nil, fmt.Errorf("uni-config: rendering chart: %w", err)
+		return "", fmt.Errorf("uni-config: rendering chart: %w", err)
 	}
+	unpinned, err := unpinnedImages(rel.Manifest)
+	if err != nil {
+		return "", err
+	}
+	if len(unpinned) > 0 {
+		return "", fmt.Errorf("uni-config: images must be pinned by digest: %s", strings.Join(unpinned, ", "))
+	}
+	return rel.Manifest, nil
+}
+
+// Inspect the Pod templates Helm actually renders, including init containers.
+// A helper definition or unused value alone does not deploy an image.
+func unpinnedImages(rendered string) ([]string, error) {
 	seen := map[string]bool{}
-	for _, manifest := range releaseutil.SplitManifests(rel.Manifest) {
+	for _, manifest := range releaseutil.SplitManifests(rendered) {
 		// The generator emits workloads as Deployments and StatefulSets.
 		var workload struct {
 			Spec struct{ Template corev1.PodTemplateSpec }
