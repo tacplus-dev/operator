@@ -1070,6 +1070,9 @@ func stageUniConfig(data []byte, inPod bool, want *kernelReceipt, out *freshRele
 	}
 	inputs := helm.ServiceSecretsFor(cfg, uc.GetSecrets())
 	g = g.WithKernelConfig(dc.Kernel).WithServiceSecrets(inputs)
+	if want != nil {
+		g = g.ForFreshHandoff()
+	}
 	charts, err := g.Generate(cfg, 0, false)
 	if err != nil {
 		return fmt.Errorf("uni-config: %w", err)

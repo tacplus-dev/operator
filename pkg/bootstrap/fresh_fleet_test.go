@@ -54,7 +54,7 @@ func TestFreshFleetHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := g.WithKernelConfig(dc.Kernel).Generate(dc.Cfg, 0, false)
+	full, err := g.WithKernelConfig(dc.Kernel).ForFreshHandoff().Generate(dc.Cfg, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

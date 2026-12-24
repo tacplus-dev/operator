@@ -271,6 +271,50 @@ func (c takeover) last(t *testing.T) *release.Release {
 	return rel
 }
 
+func TestFreshSharedCoop(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	r := fixtureReceipt()
+	r.namespace = "tac-prod"
+	fleet := installTakeover(t, r, takeoverDocument(t, r, withTenantServices), false).last(t)
+	objects := manifestObjects(t, fleet)
+	if objects["ServiceAccount/tac-prod/coop"] == "" {
+		t.Fatal("missing shared Coop identity")
+	}
+	dep := objects["Deployment/tac-prod/coop0"]
+	for _, want := range []string{"serviceAccountName: coop", "kubernetes-api-token", "/var/run/secrets/kubernetes.io/serviceaccount"} {
+		if !strings.Contains(dep, want) {
+			t.Errorf("Coop deployment missing %q", want)
+		}
+	}
+	for key := range objects {
+		if strings.HasPrefix(key, "Role/") || strings.HasPrefix(key, "RoleBinding/") || strings.HasSuffix(key, "/pigeons") {
+			t.Errorf("unexpected fleet object %s", key)
+		}
+	}
+	tenants := fleetKernelConfig(t, fleet.Config).GetTenants()
+	if len(tenants) != len(typedFixtureConfig().Tenants) {
+		t.Fatal("incomplete Kernel tenant inventory")
+	}
+	for _, tenant := range tenants {
+		var docs []string
+		for _, workload := range tenant.GetWorkloads() {
+			docs = append(docs, workload.GetManifestYaml())
+		}
+		group := manifestObjects(t, &release.Release{Manifest: strings.Join(docs, "\n---\n")})
+		for key := range group {
+			if strings.HasPrefix(key, "Role/") || strings.HasPrefix(key, "RoleBinding/") {
+				t.Errorf("unexpected Kernel workload %s", key)
+			}
+		}
+		svc := group["Service/tac-prod-"+tenant.GetTid()+"/pigeons"]
+		for _, want := range []string{"clusterIP: None", "publishNotReadyAddresses: true", `coop.tacplus.dev/pigeon: "true"`} {
+			if !strings.Contains(svc, want) {
+				t.Errorf("%s pigeons Service missing %q", tenant.GetName(), want)
+			}
+		}
+	}
+}
+
 func TestOrdinaryOperatorRefusesKernelProvisioning(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	r := fixtureReceipt()
@@ -410,7 +454,8 @@ func TestOrdinaryOperatorTakesOverFreshFleet(t *testing.T) {
 		}
 	}
 	for tenant, tid := range tids {
-		for _, name := range []string{"StatefulSet/tac-prod-" + tid + "/stratum-" + tenant, "Deployment/tac-prod-" + tid + "/tenantecho-" + tenant + "0"} {
+		for _, name := range []string{"StatefulSet/tac-prod-" + tid + "/stratum-" + tenant, "Deployment/tac-prod-" + tid + "/tenantecho-" + tenant + "0",
+			"Role/tac-prod-" + tid + "/coop-pigeons", "RoleBinding/tac-prod-" + tid + "/coop-pigeons"} {
 			if got[name] == "" {
 				t.Errorf("takeover adds no %s", name)
 			}

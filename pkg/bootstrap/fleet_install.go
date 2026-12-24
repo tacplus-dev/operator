@@ -319,7 +319,6 @@ func (g *freshGuard) run(buf *bytes.Buffer) (*bytes.Buffer, error) {
 		switch obj.APIVersion + "/" + obj.Kind {
 		case "v1/ConfigMap", "v1/Secret", "v1/ServiceAccount", "v1/PersistentVolumeClaim",
 			"apps/v1/Deployment", "apps/v1/StatefulSet", "policy/v1/PodDisruptionBudget",
-			"rbac.authorization.k8s.io/v1/Role", "rbac.authorization.k8s.io/v1/RoleBinding",
 			"networking.k8s.io/v1/NetworkPolicy":
 		case "v1/Service":
 			var svc corev1.Service

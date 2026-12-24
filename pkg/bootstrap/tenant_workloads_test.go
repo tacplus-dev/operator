@@ -33,8 +33,6 @@ func TestTenantWorkloads(t *testing.T) {
 			doc("v1", "ConfigMap", acme, "settings") + "\ndata:\n  mode: test",
 			doc("apps/v1", "Deployment", acme, "api"),
 			doc("policy/v1", "PodDisruptionBudget", acme, "api"),
-			doc("rbac.authorization.k8s.io/v1", "Role", acme, "coop-pigeons"),
-			doc("rbac.authorization.k8s.io/v1", "RoleBinding", acme, "coop-pigeons"),
 			doc("v1", "Service", acme, "api"),
 			doc("v1", "Service", acme, "web"),
 			doc("v1", "ServiceAccount", acme, "api"),
@@ -65,13 +63,17 @@ func TestTenantWorkloads(t *testing.T) {
 	})
 	cm := doc("v1", "ConfigMap", acme, "settings")
 	for name, manifest := range map[string]string{
-		"unrelated role":       doc("rbac.authorization.k8s.io/v1", "Role", acme, "extra"),
-		"missing namespace":    doc("v1", "Service", "", "api"),
-		"missing name":         doc("v1", "Service", acme, ""),
-		"unexpected namespace": doc("v1", "Service", "elsewhere", "api"),
-		"undeclared restore":   doc("v1", "Service", deployment.TenantNamespaceOf(cfg, deployment.RestoreTenant), "api"),
-		"duplicate identity":   cm + "\n---\n" + cm + "\ndata:\n  mode: changed",
-		"unsupported kind":     doc("batch/v1", "Job", acme, "task"),
+		"coop Role":             cm + "\n---\n" + doc("rbac.authorization.k8s.io/v1", "Role", acme, "coop-pigeons"),
+		"coop RoleBinding":      cm + "\n---\n" + doc("rbac.authorization.k8s.io/v1", "RoleBinding", acme, "coop-pigeons"),
+		"coop-acme Role":        cm + "\n---\n" + doc("rbac.authorization.k8s.io/v1", "Role", acme, "coop-acme-pigeons"),
+		"coop-acme RoleBinding": cm + "\n---\n" + doc("rbac.authorization.k8s.io/v1", "RoleBinding", acme, "coop-acme-pigeons"),
+		"unrelated role":        doc("rbac.authorization.k8s.io/v1", "Role", acme, "extra"),
+		"missing namespace":     doc("v1", "Service", "", "api"),
+		"missing name":          doc("v1", "Service", acme, ""),
+		"unexpected namespace":  doc("v1", "Service", "elsewhere", "api"),
+		"undeclared restore":    doc("v1", "Service", deployment.TenantNamespaceOf(cfg, deployment.RestoreTenant), "api"),
+		"duplicate identity":    cm + "\n---\n" + cm + "\ndata:\n  mode: changed",
+		"unsupported kind":      doc("batch/v1", "Job", acme, "task"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := tenantWorkloads(cfg, manifest)

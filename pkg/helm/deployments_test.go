@@ -215,6 +215,20 @@ func TestTwoDeploymentsShareNoObject(t *testing.T) {
 	}
 }
 
+func TestFreshHandoffRefusesTenantOwnedCoop(t *testing.T) {
+	cfg := deploymentConfig("prod")
+	cfg.Topology.AppServices["coop"] = 1
+	g := New("test", "1.2", nil, map[string]bool{"coop": true}, nil)
+	if _, err := g.ForFreshHandoff().Generate(cfg, 1, false); err == nil || !strings.Contains(err.Error(), "tenant-owned coop") {
+		t.Fatalf("expected fresh tenant-owned coop refusal, got %v", err)
+	}
+	ordinary, err := g.Generate(cfg, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findObject(t, renderedObjects(t, ordinary), "RoleBinding", "tac-prod-a1b2c3d4", "coop-acme-pigeons")
+}
+
 func TestCoopPigeonsRunInTenantNamespaces(t *testing.T) {
 	cfg := deploymentConfig("prod")
 	cfg.Topology.AppServices["coop"] = 1

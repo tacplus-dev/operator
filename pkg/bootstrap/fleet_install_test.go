@@ -34,7 +34,7 @@ spec:
   selector:
     tacplus.dev/edge: gateway
 `
-	for _, scenario := range []string{"preserve", "fresh", "missing", "unexpected", "wrong-owner", "wrong-uid", "wrong-port", "wrong-selector", "wrong-neg", "deleting", "render-lb", "render-external", "render-udp", "render-annotation", "live-annotation", "second-neg", "other-lb", "ingress", "foreign-namespace", "other-object", "lost-fence"} {
+	for _, scenario := range []string{"preserve", "fresh", "missing", "unexpected", "wrong-owner", "wrong-uid", "wrong-port", "wrong-selector", "wrong-neg", "deleting", "render-lb", "render-external", "render-udp", "render-annotation", "live-annotation", "second-neg", "other-lb", "ingress", "Role", "RoleBinding", "foreign-namespace", "other-object", "lost-fence"} {
 		t.Run(scenario, func(t *testing.T) {
 			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "gateway-edge", Namespace: "tac-prod", UID: "preserved", Labels: map[string]string{"app.kubernetes.io/managed-by": "Helm"}, Annotations: map[string]string{"meta.helm.sh/release-name": "schematic", "meta.helm.sh/release-namespace": "tac-prod", "cloud.google.com/neg": `{"exposed_ports":{"443":{"name":"prod-gateway"}}}`}}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, ClusterIP: "192.0.2.1", Selector: map[string]string{"tacplus.dev/edge": "gateway"}, Ports: []corev1.ServicePort{{Name: "https", Protocol: corev1.ProtocolTCP, Port: 443, TargetPort: intstr.FromInt32(8443)}}}}
 			guard := freshGuard{ctx: t.Context(), namespace: "tac-prod", edgeUID: "preserved", check: func() error { return nil }}
@@ -73,6 +73,8 @@ spec:
 				in += "---\napiVersion: v1\nkind: Service\nmetadata: {name: extra, namespace: tac-prod}\nspec: {type: LoadBalancer}\n"
 			case "ingress":
 				in += "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: extra, namespace: tac-prod}\n"
+			case "Role", "RoleBinding":
+				in += "---\napiVersion: rbac.authorization.k8s.io/v1\nkind: " + scenario + "\nmetadata: {name: coop-pigeons, namespace: tac-prod}\n"
 			case "foreign-namespace":
 				in = strings.Replace(in, "tac-prod", "tac-other", 1)
 			case "other-object":

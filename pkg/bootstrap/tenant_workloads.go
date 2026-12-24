@@ -41,12 +41,6 @@ func tenantWorkloads(cfg *protoOperator.Config, manifest string) (map[string][]s
 		}
 		switch obj.APIVersion + "/" + obj.Kind {
 		case "v1/Service", "v1/ServiceAccount", "v1/ConfigMap", "apps/v1/Deployment", "apps/v1/StatefulSet", "policy/v1/PodDisruptionBudget":
-		case "rbac.authorization.k8s.io/v1/Role", "rbac.authorization.k8s.io/v1/RoleBinding":
-			// The chart emits namespace-local permissions for Coop's pigeon jobs.
-			if cfg.GetTopology().GetAppServices()[helm.CoopServiceName] == 0 ||
-				(obj.Name != helm.CoopServiceName+"-pigeons" && obj.Name != helm.TenantInstanceName(helm.CoopServiceName, tenant)+"-pigeons") {
-				return nil, errors.New("unexpected tenant role")
-			}
 		default:
 			return nil, errors.New("unsupported tenant object")
 		}
