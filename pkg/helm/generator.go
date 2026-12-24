@@ -37,6 +37,7 @@ import (
 	"github.com/distribution/reference"
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
+	protoTenantTypes "github.com/tacplus-dev/operator/tacplus/types/common/tenanttypes"
 	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
@@ -408,6 +409,34 @@ const InitImage = "busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede
 // so Stratum's Config.local_journal.disk_dir in kernel's services holder
 // (pkg/bootstrap): one constant, so the two cannot disagree (stratum#87).
 const StratumJournalDir = "/var/lib/stratum"
+
+// AppTenants selects instances of an unpinned tenant-owned app in fleet order.
+// Directory tenants without bootstrap typing retain their existing membership.
+func AppTenants(cfg *protoOperator.Config, service string) []string {
+	var tenants []string
+	for _, name := range cfg.GetTenants() {
+		typing, typed := cfg.GetTenantTyping()[name]
+		if !typed {
+			tenants = append(tenants, name)
+			continue
+		}
+		for _, declared := range cfg.GetTenantTypes() {
+			if declared.GetName() != typing.GetTenantType() || !slices.Contains(declared.GetServices(), service) {
+				continue
+			}
+			switch declared.GetSelection() {
+			case protoTenantTypes.TenantServiceSelection_TENANT_SERVICE_SELECTION_FIXED:
+				tenants = append(tenants, name)
+			case protoTenantTypes.TenantServiceSelection_TENANT_SERVICE_SELECTION_SUBSET:
+				if slices.Contains(typing.GetServices(), service) {
+					tenants = append(tenants, name)
+				}
+			}
+			break
+		}
+	}
+	return tenants
+}
 
 // StratumTenants are the tenants that get a Stratum of their own, in order:
 // every tenant cfg lists, once, but the reserved restore tenant. Nothing
@@ -1365,7 +1394,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 	// Hazelcast member) is not expressible yet and should be added deliberately
 	// rather than guessed at.
 	// A tenant-owned app service (registry.json's (spec.service).tenant_owned)
-	// is deployed once per tenant instead of once for the cluster: object names
+	// is deployed once per selected tenant. Object names
 	// become "<svc>-<tenant>" so N tenants do not collapse into one Deployment.
 	// The image is still the one service's image — the instances differ only in
 	// identity, which kernel derives from the delegate, never from config here.
@@ -1415,7 +1444,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 			svcs = append(svcs, withKernelServiceAuth(inst))
 			continue
 		}
-		for _, tenant := range cfg.GetTenants() {
+		for _, tenant := range AppTenants(cfg, name) {
 			inst := base
 			inst.Name = TenantInstanceName(name, tenant)
 			inst.TenantInstance = true
