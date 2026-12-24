@@ -52,6 +52,11 @@ func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt) 
 		}
 		delete(remaining, name)
 	}
+	k.TenantNamespaceDeployment = cfg.GetDeployment()
+	bootstrap, err := protoKernel.ConfigToYAML(k)
+	if err != nil {
+		return nil, nil, err
+	}
 	fleet := proto.Clone(cfg).(*protoOperator.Config)
 	fleet.Tenants, fleet.TenantIds, fleet.TenantTyping = nil, nil, nil
 	g = g.WithKernelConfig(dc.Kernel).ForFreshFleet()
@@ -59,7 +64,7 @@ func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt) 
 	if err != nil {
 		return nil, nil, err
 	}
-	projected := DeployConfigs{BootstrapYAMLs: dc.BootstrapYAMLs, PodConfigs: map[string][]byte{}}
+	projected := DeployConfigs{BootstrapYAMLs: [][]byte{bootstrap}, PodConfigs: map[string][]byte{}}
 	for _, pod := range g.BootstrapPods(fleet) {
 		data := dc.PodConfigs[pod.ConfigKey]
 		if len(data) == 0 {

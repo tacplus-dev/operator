@@ -14,6 +14,15 @@ import (
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 )
 
+func fleetKernelConfig(t *testing.T, values map[string]any) *protoKernel.Config {
+	t.Helper()
+	k, err := protoKernel.ConfigFromBytes([]byte(values["kernel0"].(map[string]any)["config"].(string)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
 func TestFreshFleetHandoff(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	cfg := personalFixtureConfig()
@@ -25,6 +34,11 @@ func TestFreshFleetHandoff(t *testing.T) {
 	dc, err := BuildDeployConfigs(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	original := string(dc.BootstrapYAMLs[0])
+	expected := fleetKernelConfig(t, ServiceConfigValues(dc))
+	if expected.GetTenantNamespaceDeployment() != "" || dc.Kernel.GetTenantNamespaceDeployment() != "" {
+		t.Fatal("ordinary bootstrap enabled Kernel provisioning")
 	}
 	before := proto.Clone(dc.Cfg)
 	kernel := proto.Clone(dc.Kernel)
@@ -52,13 +66,34 @@ func TestFreshFleetHandoff(t *testing.T) {
 	if !proto.Equal(before, dc.Cfg) || !proto.Equal(kernel, dc.Kernel) || len(dc.Kernel.GetTenants()) != 3 || !declaresPersonalIdentity(dc.Cfg) {
 		t.Fatal("lost bootstrap inventory")
 	}
-	if values["kernel0"].(map[string]any)["config"] != string(dc.BootstrapYAMLs[0]) {
+	expected.TenantNamespaceDeployment = dc.Cfg.GetDeployment()
+	if !proto.Equal(fleetKernelConfig(t, values), expected) {
+		t.Fatal("fleet bootstrap must change only the tenant namespace deployment")
+	}
+	if string(dc.BootstrapYAMLs[0]) != original {
 		t.Fatal("rewrote Kernel bootstrap")
 	}
+	t.Run("deployment overrides stale bootstrap", func(t *testing.T) {
+		stale := proto.Clone(expected).(*protoKernel.Config)
+		stale.TenantNamespaceDeployment = "other"
+		data, err := protoKernel.ConfigToYAML(stale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := *dc
+		d.BootstrapYAMLs = [][]byte{data}
+		_, values, err := freshFleetRender(g, &d, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !proto.Equal(fleetKernelConfig(t, values), expected) {
+			t.Fatal("stale bootstrap overrode the fleet deployment")
+		}
+	})
 	if _, err := g.ForFreshFleet().Generate(dc.Cfg, 0, false); err == nil {
 		t.Fatal("implicit conversion")
 	}
-	for _, tc := range []string{"wrong-volume", "changed-membership", "missing-tenant", "wrong-type", "missing-typing", "extra-seed", "missing-members", "missing-people-type", "missing-pod"} {
+	for _, tc := range []string{"empty-deployment", "wrong-volume", "changed-membership", "missing-tenant", "wrong-type", "missing-typing", "extra-seed", "missing-members", "missing-people-type", "missing-pod"} {
 		t.Run(tc, func(t *testing.T) {
 			d := *dc
 			r := want
@@ -67,6 +102,9 @@ func TestFreshFleetHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch tc {
+			case "empty-deployment":
+				d.Cfg = proto.Clone(dc.Cfg).(*protoOperator.Config)
+				d.Cfg.Deployment, d.Cfg.Namespace = "", r.namespace
 			case "changed-membership":
 				d.Cfg = proto.Clone(dc.Cfg).(*protoOperator.Config)
 				d.Cfg.Tenants[0] = "other"

@@ -33,6 +33,7 @@ import (
 	ktesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
@@ -100,10 +101,25 @@ func takeoverDocument(t *testing.T, r kernelReceipt, change func(*protoOperator.
 	return doc
 }
 
+func legacyFleetValues(t *testing.T, values map[string]any) map[string]any {
+	t.Helper()
+	k := fleetKernelConfig(t, values)
+	k.TenantNamespaceDeployment = ""
+	data, err := protoKernel.ConfigToYAML(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := maps.Clone(values)
+	kernel := maps.Clone(values["kernel0"].(map[string]any))
+	kernel["config"] = string(data)
+	out["kernel0"] = kernel
+	return out
+}
+
 // installTakeover runs the installer's own release step on doc, then gives the
 // operator's client what that left in the cluster: the Kernel's StatefulSet,
 // its claim and marker, the service inputs, and the tenants' Ready namespaces.
-func installTakeover(t *testing.T, r kernelReceipt, doc []byte) takeover {
+func installTakeover(t *testing.T, r kernelReceipt, doc []byte, legacy bool) takeover {
 	t.Helper()
 	marker, err := markerDocument(r.installation, r.volumeUID, "established")
 	if err != nil {
@@ -127,6 +143,16 @@ func installTakeover(t *testing.T, r kernelReceipt, doc []byte) takeover {
 	installed, err := cfg.Releases.Deployed("schematic")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if legacy {
+		// Re-render the historical release so its Secret and checksum match its values.
+		cfg.Releases = storage.Init(driver.NewMemory())
+		install := action.NewInstall(cfg)
+		install.ReleaseName, install.Namespace = installed.Name, r.namespace
+		installed, err = install.Run(installed.Chart, legacyFleetValues(t, installed.Config))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	kube := pruneTestCluster(t, deployment.TenantTids(typedFixtureConfig()))
 	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-kernel-0", Namespace: r.namespace, UID: "claim"}}
@@ -241,6 +267,104 @@ func (c takeover) last(t *testing.T) *release.Release {
 	return rel
 }
 
+func TestOrdinaryOperatorRefusesKernelProvisioning(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	r := fixtureReceipt()
+	r.namespace = "tac-prod"
+	doc := takeoverDocument(t, r, withTenantServices)
+	for _, scenario := range []string{"deployed", "failed", "interrupted", "superseded", "failed-retry", "failed-replay"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := installTakeover(t, r, doc, false)
+			fleet := c.last(t)
+			noDeployed := scenario == "superseded" || scenario == "failed-retry" || scenario == "failed-replay"
+			if scenario != "deployed" {
+				attempt := *fleet
+				ch, meta := *fleet.Chart, *fleet.Chart.Metadata
+				meta.Annotations = nil
+				ch.Metadata = &meta
+				attempt.Chart, attempt.Version = &ch, 2
+				attempt.Config = legacyFleetValues(t, fleet.Config)
+				attempt.Info = &release.Info{Status: release.StatusPendingUpgrade, Description: "Preparing upgrade"}
+				if scenario == "failed" {
+					attempt.Info.Status = release.StatusFailed
+				}
+				if noDeployed {
+					fleet.Info.Status = release.StatusSuperseded
+					if err := c.cfg.Releases.Update(fleet); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := c.cfg.Releases.Create(&attempt); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "failed-replay" {
+					replay := attempt
+					replay.Version, replay.Info = 3, &release.Info{Status: release.StatusSuperseded, Description: "Rollback to 2"}
+					if err := c.cfg.Releases.Create(&replay); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "failed-retry" || scenario == "failed-replay" {
+					retry := attempt
+					retry.Version, retry.Info = c.last(t).Version+1, &release.Info{Status: release.StatusFailed}
+					if err := c.cfg.Releases.Create(&retry); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if noDeployed {
+				err := applyCLIRelease(c.cfg, c.last(t).Chart, r.namespace, false, 0, nil, func(bool) error {
+					t.Fatal("started syncing CLI inputs")
+					return nil
+				})
+				if err == nil || !strings.Contains(err.Error(), "owner-managed release") {
+					t.Fatalf("expected CLI ownership refusal, got %v", err)
+				}
+			}
+			c.kube = interceptor.NewClient(c.kube.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*dpv1.TenantNamespaceList); ok {
+						t.Fatal("started tenant namespace synchronization")
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			})
+			before, version := c.live(t), c.last(t).Version
+			err := c.reconcile(t, doc, tenantDirectory(typedFixtureConfig().TenantIds))
+			if err == nil || !strings.Contains(err.Error(), "owner-managed release") {
+				t.Fatalf("expected ownership refusal, got %v", err)
+			}
+			if c.last(t).Version != version || c.live(t) != before {
+				t.Error("refused takeover changed the installation")
+			}
+		})
+	}
+}
+
+func TestFreshInstallerRefusesLegacyFleet(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	r := fixtureReceipt()
+	r.namespace = "tac-prod"
+	doc := takeoverDocument(t, r, withTenantServices)
+	c := installTakeover(t, r, doc, true)
+	before := c.last(t)
+	var marker corev1.ConfigMap
+	if err := c.kube.Get(t.Context(), client.ObjectKey{Namespace: r.namespace, Name: "kernel-installation"}, &marker); err != nil {
+		t.Fatal(err)
+	}
+	a := cloudInstall{client: fake.NewClientset(&marker), fleet: &fleetInstaller{cfg: c.cfg},
+		fence: func(context.Context) error { return nil }}
+	err := a.installBound(t.Context(), r, doc, func() (kernelReceipt, error) { return r, nil })
+	if err == nil || !strings.Contains(err.Error(), "expected no prior fleet release") {
+		t.Fatalf("expected existing release refusal, got %v", err)
+	}
+	after := c.last(t)
+	if after.Version != 1 || after.Manifest != before.Manifest || after.Chart.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" ||
+		fleetKernelConfig(t, after.Config).GetTenantNamespaceDeployment() != "" {
+		t.Fatal("fresh installer changed the legacy release")
+	}
+}
+
 // The ordinary operator, started from the document the fresh installer bound,
 // adds the tenants' workloads to the installed fleet and changes nothing the
 // installer made. Before it has read kernel's tenant records it does nothing.
@@ -250,7 +374,7 @@ func TestOrdinaryOperatorTakesOverFreshFleet(t *testing.T) {
 	r.namespace = "tac-prod"
 	doc := takeoverDocument(t, r, withTenantServices)
 	tids := typedFixtureConfig().TenantIds
-	c := installTakeover(t, r, doc)
+	c := installTakeover(t, r, doc, true)
 	installed, before := c.last(t), c.live(t)
 	for name, code := range map[string]codes.Code{"unread": codes.Unavailable, "refused": codes.PermissionDenied} {
 		if err := c.reconcile(t, doc, func(context.Context) (*protoKernel.TenantDirectorySnapshot, error) {
@@ -386,6 +510,11 @@ func TestOrdinaryOperatorRefusesOtherFleets(t *testing.T) {
 			rel.Chart.Metadata.Annotations = map[string]string{"tacplus.dev/ownership": "fleet-v2"}
 		}},
 		"other-line-attempt": {attempt: func(rel *release.Release) { rel.Chart.Metadata.Annotations, rel.Chart.Metadata.AppVersion = nil, "9-9" }},
+		"superseded-other-volume": {
+			doc:       rebound(func(k map[string]any) { k["installation"].(map[string]any)["volume_id"] = other }),
+			installed: func(rel *release.Release) { rel.Info.Status = release.StatusSuperseded },
+			attempt:   func(rel *release.Release) { rel.Chart.Metadata.Annotations = nil },
+		},
 		"retry-other-volume": {
 			doc:     rebound(func(k map[string]any) { k["installation"].(map[string]any)["volume_id"] = other }),
 			attempt: func(rel *release.Release) { rel.Chart.Metadata.Annotations = nil },
@@ -393,7 +522,7 @@ func TestOrdinaryOperatorRefusesOtherFleets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tids := typedFixtureConfig().TenantIds
-			c := installTakeover(t, r, doc)
+			c := installTakeover(t, r, doc, true)
 			if tc.installed != nil {
 				rel, err := c.cfg.Releases.Delete("schematic", 1)
 				if err != nil {
@@ -474,7 +603,7 @@ func TestOrdinaryOperatorFinishesTakeover(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := installTakeover(t, r, doc)
+			c := installTakeover(t, r, doc, true)
 			kube := c.cfg.KubeClient
 			failing := &kubefake.FailingKubeClient{PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard}, UpdateError: errors.New("API error")}
 			fail := func() {
@@ -537,7 +666,7 @@ func TestOrdinaryOperatorTakesOverFleetWithoutTenants(t *testing.T) {
 	doc := takeoverDocument(t, r, func(cfg *protoOperator.Config) {
 		cfg.Tenants, cfg.TenantIds, cfg.TenantTypes, cfg.TenantTyping = nil, nil, nil, nil
 	})
-	c := installTakeover(t, r, doc)
+	c := installTakeover(t, r, doc, true)
 	for _, tid := range typedFixtureConfig().TenantIds {
 		if err := c.kube.Delete(t.Context(), &dpv1.TenantNamespace{ObjectMeta: metav1.ObjectMeta{Name: tid, Namespace: r.namespace}}); err != nil {
 			t.Fatal(err)

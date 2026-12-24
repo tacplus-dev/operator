@@ -47,6 +47,10 @@ func TestCheckFreshFleet(t *testing.T) {
 		t.Fatal(err)
 	}
 	uc.Services["kernel"] = "cluster_id: " + want.cluster + "\n"
+	op, err := UniConfigOperator(uc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	source := mustUniConfigYAML(t, uc)
 	uc.Services["kernel"] += "installation:\n  installation_id: " + want.installation + "\n  volume_id: " + want.volumeUID + "\n"
 	bound := mustUniConfigYAML(t, uc)
@@ -98,6 +102,11 @@ func TestCheckFreshFleet(t *testing.T) {
 	if err != nil || !slices.Equal(slices.Sorted(slices.Values(probe.keys)), slices.Sorted(slices.Values(probeReal.keys))) ||
 		!slices.Equal(slices.Sorted(maps.Keys(staged.secrets)), slices.Sorted(maps.Keys(stagedReal.secrets))) {
 		t.Fatalf("object names depend on the volume UID: %v", err)
+	}
+	for _, render := range []freshRelease{staged, stagedReal} {
+		if got := fleetKernelConfig(t, render.values).GetTenantNamespaceDeployment(); got == "" || got != op.GetDeployment() {
+			t.Fatalf("Kernel namespace deployment %q, want %q", got, op.GetDeployment())
+		}
 	}
 	// Secret material that must never appear in a diagnostic.
 	var private []string
