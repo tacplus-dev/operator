@@ -95,8 +95,8 @@ const (
 // ServiceInstance is one deployed instance of a kernel-authenticated service.
 //
 // A shared service has exactly one instance, with an empty Tenant. A service
-// registry.json marks (spec.service).tenant_owned has one instance per entry in
-// Config.tenants — the operator runs a separate pod, ServiceAccount and kernel
+// registry.json marks (spec.service).tenant_owned has one instance per selected
+// tenant. The operator runs a separate pod, ServiceAccount and kernel
 // delegate for each, so N tenants never collapse into one.
 type ServiceInstance struct {
 	// Service is the service name, e.g. "docmanager". It is also the kernel
@@ -176,8 +176,8 @@ func DeployedServiceInstances(cfg *protoOperator.Config) ([]ServiceInstance, err
 }
 
 // serviceInstances expands one service name into the instances the operator
-// deploys for it: exactly one for a shared service, one per Config.tenants
-// entry for a tenant-owned one, and exactly one — in the pinned tenant — for a
+// deploys for it: exactly one for a shared service, one per selected tenant
+// for a tenant-owned one, and exactly one — in the pinned tenant — for a
 // tenant-owned service registry.json pins with (spec.service).pinned_tenant.
 // The helm generator refuses to render at all when a pinned tenant is not
 // configured, so nothing here has to second-guess the pin.
@@ -189,7 +189,7 @@ func serviceInstances(cfg *protoOperator.Config, svc string, tenantOwned map[str
 		return []ServiceInstance{{Service: svc, Tenant: tenant}}
 	}
 	out := make([]ServiceInstance, 0, len(cfg.GetTenants()))
-	for _, tenant := range cfg.GetTenants() {
+	for _, tenant := range helm.AppTenants(cfg, svc) {
 		out = append(out, ServiceInstance{Service: svc, Tenant: tenant})
 	}
 	return out

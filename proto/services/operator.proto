@@ -407,8 +407,10 @@ message Config {
   // way it is for app_services: nothing queries kernel to discover tenants and
   // no second config file lists them. For every service that registry.json
   // marks (spec.service).tenant_owned, the operator deploys one Deployment +
-  // ServiceAccount named "<svc>-<tenant>" per entry here, and writes one kernel
-  // delegate named <svc> with tenant_namespace "/tenants/<name>" for each.
+  // ServiceAccount named "<svc>-<tenant>" and a matching kernel delegate
+  // per selected tenant. Fixed types receive their declared services. Subset
+  // types receive their selections. Entries without bootstrap typing retain
+  // all enabled tenant services. Registry pins remain authoritative.
   // Services NOT marked tenant_owned ignore this field entirely and keep their
   // single shared instance.
   //
