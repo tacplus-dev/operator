@@ -410,6 +410,9 @@ func TestCloudInstall(t *testing.T) {
 				if histErr != nil || rev.Namespace != want.namespace || rev.Chart.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" {
 					t.Fatalf("expected protected fleet-only installation: %v", histErr)
 				}
+				if got := fleetKernelConfig(t, rev.Config).GetTenantNamespaceDeployment(); got != "prod" {
+					t.Fatalf("installed Kernel namespace deployment %q, want prod", got)
+				}
 				if err != nil || uid != want.receiptUID || !initialized || validateUniConfigForInstallation(bound, true, &want) != nil {
 					t.Fatalf("install failed %v", err)
 				}

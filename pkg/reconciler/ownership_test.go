@@ -60,6 +60,57 @@ func TestTakeoverNeedsAnOrdinaryChart(t *testing.T) {
 	}
 }
 
+func TestInstalledKernelNamespaceOwnershipBlocksTakeover(t *testing.T) {
+	const binding = "installation:\n  installation_id: 0abca429-c61d-4139-9351-ea885cca634f\n  volume_id: fb761a21-0c83-4e60-b2f9-4bd856ca936f\n"
+	legacy := map[string]any{"kernel0": map[string]any{"config": binding}}
+	enabled := map[string]any{"kernel0": map[string]any{"config": binding + "tenant_namespace_deployment: prod\n"}}
+	installed := releaseRevision(1, helmrelease.StatusDeployed, time.Now())
+	installed.Chart.Metadata.Annotations = map[string]string{"tacplus.dev/ownership": "fleet-v1"}
+	installed.Chart.Metadata.AppVersion, installed.Config = "3-0", legacy
+	next := generatedTestChart(t)
+	next.Metadata.AppVersion = "3-0"
+	cfg := stalePendingReleaseStorage(t, installed)
+	if _, takeover, err := latestRelease(cfg, next, installed.Namespace, legacy); err != nil || !takeover {
+		t.Fatalf("bound legacy fleet refused: %v", err)
+	}
+	// Change only tenant_namespace_deployment on the installed revision.
+	installed.Config = enabled
+	if err := cfg.Releases.Update(installed); err != nil {
+		t.Fatal(err)
+	}
+	if _, takeover, err := latestRelease(cfg, next, installed.Namespace, legacy); err == nil || takeover {
+		t.Fatal("took over a fleet with Kernel namespace ownership")
+	}
+}
+
+func TestInterruptedLegacyTakeoverRequiresOrdinaryValues(t *testing.T) {
+	const binding = "installation:\n  installation_id: 0abca429-c61d-4139-9351-ea885cca634f\n  volume_id: fb761a21-0c83-4e60-b2f9-4bd856ca936f\n"
+	legacy := map[string]any{"kernel0": map[string]any{"config": binding}}
+	enabled := map[string]any{"kernel0": map[string]any{"config": binding + "tenant_namespace_deployment: prod\n"}}
+	installed := completedRevision(1, time.Now())
+	installed.Chart.Metadata.Annotations = map[string]string{"tacplus.dev/ownership": "fleet-v1"}
+	installed.Chart.Metadata.AppVersion, installed.Config = "3-0", legacy
+	cut := releaseRevision(2, helmrelease.StatusPendingUpgrade, time.Now())
+	cut.Chart.Metadata.AppVersion, cut.Config = "3-0", legacy
+	cfg := stalePendingReleaseStorage(t, installed, cut)
+	if _, err := LatestOrdinaryRelease(cfg, cut.Chart); err == nil {
+		t.Fatal("CLI bypassed the legacy takeover checks")
+	}
+	if _, takeover, err := latestRelease(cfg, cut.Chart, installed.Namespace, legacy); err != nil || !takeover {
+		t.Fatalf("matching legacy takeover refused: %v", err)
+	}
+	if _, takeover, err := latestRelease(cfg, cut.Chart, installed.Namespace, enabled); err == nil || takeover {
+		t.Fatal("enabled provisioning during a legacy takeover")
+	}
+	cut.Config = enabled
+	if err := cfg.Releases.Update(cut); err != nil {
+		t.Fatal(err)
+	}
+	if _, takeover, err := latestRelease(cfg, cut.Chart, installed.Namespace, legacy); err == nil || takeover {
+		t.Fatal("allowed replay of a takeover that enables provisioning")
+	}
+}
+
 // A later upgrade cut short between Helm's last two writes leaves no revision
 // deployed. It is an ordinary one to recover, not the takeover once more.
 func TestTakeoverEndsWithACompletedUpgrade(t *testing.T) {

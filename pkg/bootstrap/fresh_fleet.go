@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/tacplus-dev/operator/pkg/deployment"
 	"github.com/tacplus-dev/operator/pkg/helm"
@@ -20,7 +21,7 @@ import (
 // freshFleetRender runs only after full document validation (including tenant
 // image pins). Keep declarations in Kernel's bootstrap. Only the Helm rendering
 // copy omits the inventory, so ordinary installs cannot silently lose tenants.
-func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt) (*helm.Charts, map[string]any, error) {
+func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt, manifest string) (*helm.Charts, map[string]any, error) {
 	cfg := dc.Cfg
 	if len(dc.BootstrapYAMLs) != 1 || cfg.GetDeployment() == "" || deployment.PlatformNamespace(cfg) != want.namespace {
 		return nil, nil, errors.New("expected one deployment Kernel bootstrap")
@@ -37,6 +38,10 @@ func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt) 
 		!slices.EqualFunc(k.GetTenantTypes(), cfg.GetTenantTypes(), func(a, b *protoTenantTypes.TenantType) bool { return proto.Equal(a, b) }) {
 		return nil, nil, errors.New("incomplete Kernel bootstrap inventory")
 	}
+	groups, err := tenantWorkloads(cfg, manifest)
+	if err != nil {
+		return nil, nil, err
+	}
 	remaining := make(map[string]bool, len(declared))
 	for _, name := range declared {
 		remaining[name] = true
@@ -50,7 +55,26 @@ func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt) 
 			!slices.Equal(t.GetStratumSeedMembers(), helm.StratumSeedMembers(cfg, name)) {
 			return nil, nil, errors.New("unexpected Kernel bootstrap tenant")
 		}
+		docs := groups[t.GetTid()]
+		if len(docs) == 0 {
+			return nil, nil, errors.New("missing tenant workload group")
+		}
+		t.Workloads = nil
+		for _, doc := range docs {
+			t.Workloads = append(t.Workloads, &protoKernel.BootstrapWorkload{ManifestYaml: doc})
+		}
+		if err := protoKernel.ValidateBootstrapTenant(t); err != nil {
+			return nil, nil, errors.New("invalid tenant bootstrap resources")
+		}
 		delete(remaining, name)
+	}
+	k.TenantNamespaceDeployment = cfg.GetDeployment()
+	bootstrap, err := protoKernel.ConfigToYAML(k)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(bootstrap) > corev1.MaxSecretSize {
+		return nil, nil, errors.New("Kernel bootstrap exceeds the Kubernetes Secret size limit")
 	}
 	fleet := proto.Clone(cfg).(*protoOperator.Config)
 	fleet.Tenants, fleet.TenantIds, fleet.TenantTyping = nil, nil, nil
@@ -59,7 +83,7 @@ func freshFleetRender(g *helm.Generator, dc *DeployConfigs, want kernelReceipt) 
 	if err != nil {
 		return nil, nil, err
 	}
-	projected := DeployConfigs{BootstrapYAMLs: dc.BootstrapYAMLs, PodConfigs: map[string][]byte{}}
+	projected := DeployConfigs{BootstrapYAMLs: [][]byte{bootstrap}, PodConfigs: map[string][]byte{}}
 	for _, pod := range g.BootstrapPods(fleet) {
 		data := dc.PodConfigs[pod.ConfigKey]
 		if len(data) == 0 {

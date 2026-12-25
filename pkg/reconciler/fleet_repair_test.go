@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tacplus-dev/operator/pkg/helm"
+	protoKernel "github.com/tacplus-dev/operator/tacplus/types/services/kernel"
 	protoOperator "github.com/tacplus-dev/operator/tacplus/types/services/operator"
 	"go.uber.org/zap"
 	helmloader "helm.sh/helm/v3/pkg/chart/loader"
@@ -67,7 +68,15 @@ func TestFreshFleetRepair(t *testing.T) {
 				}
 				return
 			}
-			if err := r.helmInstall(cfg, ch, ns, map[string]interface{}{"kernel": map[string]interface{}{"image": old}}); err != nil {
+			values := map[string]any{"kernel": map[string]any{"image": old}}
+			if tc == "correct" {
+				data, err := protoKernel.ConfigToYAML(&protoKernel.Config{TenantNamespaceDeployment: "prod"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				values["kernel0"] = map[string]any{"config": string(data)}
+			}
+			if err := r.helmInstall(cfg, ch, ns, values); err != nil {
 				t.Fatal(err)
 			}
 			first, err := cfg.Releases.Deployed(releaseName)
@@ -232,6 +241,10 @@ func TestFreshFleetRepair(t *testing.T) {
 			last, err := cfg.Releases.Last(releaseName)
 			if err != nil || last.Version != revision || last.Manifest != want {
 				t.Fatalf("unexpected manifest or revision %v", err)
+			}
+			if tc == "correct" && (last.Chart.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" ||
+				last.Config["kernel0"].(map[string]any)["config"] != values["kernel0"].(map[string]any)["config"]) {
+				t.Fatal("repair changed fleet ownership or Kernel provisioning")
 			}
 		})
 	}

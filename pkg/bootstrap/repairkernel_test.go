@@ -155,7 +155,7 @@ type brokenFleet struct {
 // brokenDocument is made once: every fleet starts from the same one.
 var brokenDocument []byte
 
-func newBrokenFleet(t *testing.T, takenOver bool) *brokenFleet {
+func newBrokenFleet(t *testing.T, legacy, takenOver bool) *brokenFleet {
 	t.Helper()
 	poll, pending := repairPoll, repairPendingPoll
 	t.Cleanup(func() { repairPoll, repairPendingPoll = poll, pending })
@@ -168,7 +168,7 @@ func newBrokenFleet(t *testing.T, takenOver bool) *brokenFleet {
 		brokenDocument = pinKernel(t, takeoverDocument(t, r, withTenantServices), "sha256:"+strings.Repeat("a", 64))
 	}
 	doc := brokenDocument
-	f := &brokenFleet{takeover: installTakeover(t, r, doc), doc: doc, pinned: pinKernel(t, doc, next), tids: typedFixtureConfig().TenantIds}
+	f := &brokenFleet{takeover: installTakeover(t, r, doc, legacy), doc: doc, pinned: pinKernel(t, doc, next), tids: typedFixtureConfig().TenantIds}
 	if takenOver {
 		if err := f.takeover.reconcile(t, doc, tenantDirectory(f.tids)); err != nil {
 			t.Fatal(err)
@@ -283,6 +283,35 @@ func (f *brokenFleet) failedPodGone(t *testing.T) bool {
 	return f.kernelPod(t).UID != "pod"
 }
 
+func TestRepairKernelProvisionedFleet(t *testing.T) {
+	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
+	f := newBrokenFleet(t, false, false)
+	initial := f.last(t)
+	k := fleetKernelConfig(t, initial.Config)
+	if k.GetInstallation() == nil || k.GetTenantNamespaceDeployment() != "prod" {
+		t.Fatal("expected a bound Kernel-provisioned installation")
+	}
+	bootstrap := initial.Config["kernel0"].(map[string]any)["config"]
+	for range 2 {
+		if err := f.correct(t); err != nil {
+			t.Fatal(err)
+		}
+		fixed := f.last(t)
+		if fixed.Version != f.revision+1 || fixed.Info.Status != release.StatusDeployed ||
+			fixed.Chart.Metadata.Annotations["tacplus.dev/ownership"] != "fleet-v1" ||
+			fixed.Config["kernel0"].(map[string]any)["config"] != bootstrap ||
+			fixed.Manifest != strings.Replace(f.manifest, f.repair.Current, f.repair.Approved, 1) {
+			t.Fatal("repair changed more than the Kernel image")
+		}
+	}
+	if !f.failedPodGone(t) || !slices.Equal(f.helm.objects, []string{"StatefulSet/tac-prod/kernel"}) || f.tenantObjects(t) != f.tenants {
+		t.Fatal("expected only the failed Kernel to be replaced")
+	}
+	if err := f.reconcile(t, f.pinned, tenantDirectory(f.tids)); err == nil || !strings.Contains(err.Error(), "owner-managed release") || f.last(t).Version != f.revision+1 {
+		t.Fatalf("expected refusal after repair, got %v", err)
+	}
+}
+
 // A failed kernel image is corrected with the tenant directory offline, before
 // and after the operator took the release over. Only the kernel StatefulSet is
 // written. The operator then finds nothing to change while the directory is
@@ -292,7 +321,7 @@ func TestRepairWithDirectoryOffline(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	for name, takenOver := range map[string]bool{"installed": false, "taken-over": true} {
 		t.Run(name, func(t *testing.T) {
-			f := newBrokenFleet(t, takenOver)
+			f := newBrokenFleet(t, true, takenOver)
 			if manifestObjects(t, f.last(t))["StatefulSet/tac-prod-"+f.tids["acme"]+"/stratum-acme"] != "" != takenOver {
 				t.Fatal("unexpected tenant workloads in the release")
 			}
@@ -351,7 +380,7 @@ func TestRepairWithDirectoryOffline(t *testing.T) {
 // waits instead of failing.
 func TestRepairFinishesOwnAttempt(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
-	f := newBrokenFleet(t, true)
+	f := newBrokenFleet(t, true, true)
 	f.helm.err = errors.New("API error")
 	if err := f.correct(t); err == nil || strings.Contains(err.Error(), "API error") || f.last(t).Info.Status != release.StatusFailed {
 		t.Fatalf("failed update left %s: %v", f.last(t).Info.Status, err)
@@ -379,7 +408,7 @@ func TestRepairLimitsAttempts(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
 	for failed, want := range map[int]string{8: "", 9: "every attempt from the pinned revision failed"} {
 		t.Run(strconv.Itoa(failed), func(t *testing.T) {
-			f := newBrokenFleet(t, true)
+			f := newBrokenFleet(t, true, true)
 			f.helm.err = errors.New("refused")
 			for range failed {
 				if err := f.correct(t); err == nil {
@@ -415,7 +444,7 @@ func TestRepairFinishesInterruptedWrite(t *testing.T) {
 		"during-replay":      {replay: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newBrokenFleet(t, true)
+			f := newBrokenFleet(t, true, true)
 			stopped := errors.New("killed")
 			if tc.written {
 				f.helm.cut = stopped
@@ -568,7 +597,7 @@ func TestRepairRefuses(t *testing.T) {
 		}, "same kernel repository"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newBrokenFleet(t, true)
+			f := newBrokenFleet(t, true, true)
 			tc.change(t, f)
 			before := f.last(t)
 			err := f.correct(t)
@@ -581,14 +610,14 @@ func TestRepairRefuses(t *testing.T) {
 		})
 	}
 	t.Run("operator-scaled-down", func(t *testing.T) {
-		f := newBrokenFleet(t, true)
+		f := newBrokenFleet(t, true, true)
 		f.create(t, operator(ptr.To(int32(0))))
 		if err := f.correct(t); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("unverified", func(t *testing.T) {
-		f := newBrokenFleet(t, true)
+		f := newBrokenFleet(t, true, true)
 		denied := errors.New("binding denied")
 		err := repairFreshKernel(t.Context(), f.cfg, f.kube, f.repair, func(context.Context) error { return denied })
 		if !errors.Is(err, denied) || f.last(t).Version != f.revision {
@@ -607,7 +636,7 @@ func TestRepairRefuses(t *testing.T) {
 // that pod too, and does not pass while the old one is still terminating.
 func TestRepairReplacesUnreadyPod(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
-	f := newBrokenFleet(t, true)
+	f := newBrokenFleet(t, true, true)
 	p := f.kernelPod(t)
 	p.Finalizers = []string{"test.invalid/hold"}
 	if err := f.kube.Update(t.Context(), p); err != nil {
@@ -638,7 +667,7 @@ func TestRepairReplacesUnreadyPod(t *testing.T) {
 // The failed pod may change or go between the repair's read and its delete.
 func TestRepairWaitsOutPodRaces(t *testing.T) {
 	withTenantOwnedRegistry(t, "tenantecho", "mailbox")
-	f := newBrokenFleet(t, true)
+	f := newBrokenFleet(t, true, true)
 	pods := schema.GroupResource{Resource: "pods"}
 	races := []error{apierrors.NewConflict(pods, "kernel-0", nil), apierrors.NewNotFound(pods, "kernel-0")}
 	f.kube = interceptor.NewClient(f.kube.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {

@@ -601,30 +601,34 @@ func ordinaryFleetChart(ch *helmchart.Chart) bool {
 
 // latestRelease is LatestOrdinaryRelease, except that it also returns the
 // latest revision while the ordinary chart ch may take over the fresh
-// installer's release: a deployed fleet-v1 release in the same namespace and on
-// the same line, whose kernel runs with the installation binding that vals give
-// the next one. An ordinary attempt that failed or was cut short over that
+// installer's release. A legacy fleet-v1 without Kernel provisioning must
+// match the namespace, release line and installation binding in vals.
+// An ordinary attempt that failed or was cut short over that
 // release, with the same namespace, line and binding, is still a takeover.
 // There is no way back.
 func latestRelease(cfg *action.Configuration, ch *helmchart.Chart, ns string, vals map[string]interface{}) (latest *helmrelease.Release, takeover bool, err error) {
 	latest, err = LatestOrdinaryRelease(cfg, ch)
-	if err == helmdriver.ErrReleaseNotFound || !ordinaryFleetChart(ch) {
-		return nil, false, err
+	if err == nil || err == helmdriver.ErrReleaseNotFound || !ordinaryFleetChart(ch) {
+		return latest, false, err
 	}
 	history, histErr := cfg.Releases.History(releaseName)
 	if histErr != nil {
 		return nil, false, histErr
 	}
 	releaseutil.Reverse(history, releaseutil.SortByRevision)
-	next := kernelInstallation(vals)
+	next := releaseKernelConfig(vals)
+	if next.GetInstallation() == nil || next.GetTenantNamespaceDeployment() != "" {
+		return nil, false, err
+	}
 	// Whether an ordinary revision may have completed, which ends the takeover.
 	// A cut short replay reads the same, but none has while the installer's
 	// revision is still deployed.
 	completed := false
 	for i, rel := range history {
 		meta := rel.Chart.Metadata
-		if next == nil || rel.Namespace != ns || meta.AppVersion == "" || meta.AppVersion != ch.Metadata.AppVersion ||
-			!proto.Equal(kernelInstallation(rel.Config), next) {
+		k := releaseKernelConfig(rel.Config)
+		if rel.Namespace != ns || meta.AppVersion == "" || meta.AppVersion != ch.Metadata.AppVersion ||
+			k.GetTenantNamespaceDeployment() != "" || !proto.Equal(k.GetInstallation(), next.GetInstallation()) {
 			break
 		}
 		if meta.Annotations["tacplus.dev/ownership"] == "fleet-v1" {
@@ -646,13 +650,17 @@ func latestRelease(cfg *action.Configuration, ch *helmchart.Chart, ns string, va
 // kernelInstallation is the installation the kernel deployed with vals is
 // bound to, or nil. Only a fleet of one kernel has one.
 func kernelInstallation(vals map[string]interface{}) *protoKernel.KernelInstallation {
+	return releaseKernelConfig(vals).GetInstallation()
+}
+
+func releaseKernelConfig(vals map[string]interface{}) *protoKernel.Config {
 	kernel, _ := vals["kernel0"].(map[string]interface{})
 	config, _ := kernel["config"].(string)
 	k, err := protoKernel.ConfigFromBytes([]byte(config))
 	if err != nil {
 		return nil
 	}
-	return k.GetInstallation()
+	return k
 }
 
 // LatestOrdinaryRelease checks chart ownership and the MAJOR-MINOR series.
@@ -687,6 +695,24 @@ func LatestOrdinaryRelease(cfg *action.Configuration, ch *helmchart.Chart) (*hel
 			}
 		} else if !errors.Is(err, helmdriver.ErrNoDeployedReleases) {
 			return nil, fmt.Errorf("checking deployed helm revision: %w", err)
+		} else {
+			// Helm can supersede the fleet before completing the takeover.
+			// Only latestRelease may allow a matching legacy takeover.
+			history, err := cfg.Releases.History(releaseName)
+			if err != nil {
+				return nil, err
+			}
+			releaseutil.Reverse(history, releaseutil.SortByRevision)
+			for _, rel := range history {
+				if !ordinaryFleetChart(rel.Chart) {
+					return nil, check(rel)
+				}
+				// A failed replay can supersede a pending rollback. Helm sets
+				// "Rollback to ..." before applying it, so it proves no handover.
+				if revisionCompleted(rel) && !strings.HasPrefix(rel.Info.Description, "Rollback to ") {
+					break
+				}
+			}
 		}
 	}
 	return latest, nil

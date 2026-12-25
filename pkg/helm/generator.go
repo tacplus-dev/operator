@@ -98,7 +98,8 @@ type Generator struct {
 	// Set before the first render, even under WaitForFirstConsumer. The claim
 	// template is immutable: the ordinary chart may only follow this one for a
 	// kernel with the same installation binding, which renders the same claim.
-	fleetOnly bool
+	fleetOnly       bool
+	externalJobRBAC bool
 	// series is the image series derived from the operator binary, e.g. "1-2".
 	series string
 	// versionLock is the MAJOR.MINOR from the operator binary, e.g. "1.2".
@@ -123,12 +124,21 @@ type Generator struct {
 	secretChecksums map[string]string
 }
 
+// ForFreshHandoff keeps tenant workloads in the full render for Kernel.
+// Fresh installs require external job RBAC for shared Coop.
+// A legacy installation can also have a receipt, so opt in explicitly.
+func (g *Generator) ForFreshHandoff() *Generator {
+	c := *g
+	c.externalJobRBAC = true
+	return &c
+}
+
 // ForFreshFleet renders only deployment resources on the fresh-install line.
 // Never apply this chart over a mixed release.
 func (g *Generator) ForFreshFleet() *Generator {
-	c := *g
+	c := g.ForFreshHandoff()
 	c.fleetOnly = true
-	return &c
+	return c
 }
 
 // The same read-only marker and exclusive claim apply on first boot and restart.
@@ -225,6 +235,9 @@ func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools
 	if cfg.GetDeployment() != "" && topo.GetGatewayNodes() == 0 {
 		return nil, fmt.Errorf("deployment %s: topology.gateway_nodes must be set: a deployment has no rights to count the cluster's nodes", cfg.GetDeployment())
 	}
+	if g.externalJobRBAC && g.tenantOwned[CoopServiceName] && topo.GetAppServices()[CoopServiceName] > 0 {
+		return nil, fmt.Errorf("fresh deployment does not support tenant-owned coop")
+	}
 	if err := g.checkPinnedTenants(cfg, topo); err != nil {
 		return nil, err
 	}
@@ -264,9 +277,9 @@ func (g *Generator) Generate(cfg *protoOperator.Config, nodeCount int, nodePools
 		}
 	}
 	for _, svc := range services {
-		if svc.PigeonsRBAC {
-			if err := g.addPigeonsRBAC(charts, cfg, svc); err != nil {
-				return nil, fmt.Errorf("generating %s's pigeons RBAC: %w", svc.Name, err)
+		if svc.RunsPigeons {
+			if err := g.addPigeonResources(charts, cfg, svc); err != nil {
+				return nil, fmt.Errorf("generating %s's pigeon resources: %w", svc.Name, err)
 			}
 		}
 	}
@@ -588,10 +601,8 @@ type serviceSpec struct {
 	AutomountServiceAccountToken *bool
 	// ServiceAccountTokenProjections mounts explicit projected Kubernetes tokens.
 	ServiceAccountTokenProjections []*serviceAccountTokenProjection
-	// PigeonsRBAC grants the service account the namespaces pigeons run in,
-	// its tenants' (addPigeonsRBAC): Jobs and their Secrets, and the Pods they
-	// run. Set on the coop, the fleet's one door to pigeons.
-	PigeonsRBAC bool
+	// RunsPigeons selects Coop's headless Services and, on ordinary installs, job RBAC.
+	RunsPigeons bool
 	// IsStatefulSet, if true, generates a StatefulSet with headless Service and
 	// volumeClaimTemplates instead of per-replica Deployments with separate PVCs.
 	// Used for kernel where stable pod identity and PVC lifecycle are required.
@@ -1425,7 +1436,7 @@ func (g *Generator) enabledServices(cfg *protoOperator.Config, topo *protoOperat
 				IncludeKubeRootCA: true,
 				IncludeNamespace:  true,
 			})
-			base.PigeonsRBAC = true
+			base.RunsPigeons = true
 		}
 		if !g.tenantOwned[name] {
 			svcs = append(svcs, withKernelServiceAuth(base))
@@ -2018,9 +2029,10 @@ spec:
 `, pigeonsServiceName, ns, pigeonPodLabel))
 }
 
-// addPigeonsRBAC lets the coop svc run pigeons in each tenant's namespace
-// (the coop's pigeons_namespace per tenant, #3): a tenant-owned coop instance
-// in its own tenant's, a shared coop in every tenant's. The tenant namespace
+// addPigeonResources renders a headless Service in each tenant namespace
+// where Coop runs pigeons. Legacy charts also grant job access to a tenant's
+// own Coop or to the shared Coop. Fresh installs rely on the pipeline to
+// configure DeploymentProxy to bind the shared Coop account. The tenant namespace
 // is deploymentproxy's, with its baseline already in place: no ingress from
 // outside, egress only to the namespace itself, DNS and tac-<deployment>, and
 // a quota. That is the isolation the pigeons namespace of before rendered for
@@ -2029,7 +2041,7 @@ spec:
 // Without a deployment there is no tenant namespace, and a namespace of the
 // pigeons' own is cluster-scoped, which the chart may not carry: generation
 // fails instead.
-func (g *Generator) addPigeonsRBAC(charts *Charts, cfg *protoOperator.Config, svc serviceSpec) error {
+func (g *Generator) addPigeonResources(charts *Charts, cfg *protoOperator.Config, svc serviceSpec) error {
 	if cfg.GetDeployment() == "" {
 		return fmt.Errorf("pigeons run in tenant namespaces, which only a deployment has: set deployment in operator.yaml")
 	}
@@ -2050,13 +2062,17 @@ func (g *Generator) addPigeonsRBAC(charts *Charts, cfg *protoOperator.Config, sv
 	sort.Strings(tenants)
 	var buf bytes.Buffer
 	for _, tenant := range tenants {
-		buf.WriteString("---\n")
-		buf.Write(pigeonsRBACYAML(svc, namespaces[tenant]))
+		if !g.externalJobRBAC {
+			buf.WriteString("---\n")
+			buf.Write(pigeonsRBACYAML(svc, namespaces[tenant]))
+		}
 		// One Service per namespace, whichever coops run pigeons there: the
 		// file is the namespace's, so two coops render it once.
 		charts.Files[fmt.Sprintf("templates/pigeons/%s-service.yaml", namespaces[tenant])] = pigeonsServiceYAML(namespaces[tenant])
 	}
-	charts.Files[fmt.Sprintf("templates/%s/pigeons-rbac.yaml", svc.Name)] = buf.Bytes()
+	if !g.externalJobRBAC {
+		charts.Files[fmt.Sprintf("templates/%s/pigeons-rbac.yaml", svc.Name)] = buf.Bytes()
+	}
 	return nil
 }
 

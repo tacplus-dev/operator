@@ -1958,6 +1958,9 @@ func TestFreshKernelInstallation(t *testing.T) {
 		t.Fatal("shared volume identity allowed for three kernels")
 	}
 	ss := chartFile(t, charts, "templates/kernel/statefulset.yaml")
+	if strings.Contains(ss, "TENANT_NAMESPACE_DEPLOYMENT") {
+		t.Fatal("fleet provisioning must come from the Kernel bootstrap")
+	}
 	for _, w := range []string{"- name: installation\n          mountPath: /etc/tacplus/installation\n          readOnly: true", "- name: installation\n        configMap:\n          name: kernel-installation\n          items:\n          - key: marker.json\n            path: marker.json", "accessModes: [ReadWriteOncePod]"} {
 		if !strings.Contains(ss, w) {
 			t.Errorf("missing %s", w)
