@@ -183,3 +183,13 @@ func (t Target) RetainReplacement(ctx context.Context, data []byte) error {
 	}
 	return t.verify(ctx, o, data)
 }
+
+// VerifyReplacement compares the protected job's independent pins with the
+// exact preparation record at a stable live generation.
+func (t Target) VerifyReplacement(ctx context.Context, data []byte) error {
+	o, err := t.replacement(ctx)
+	if err != nil || len(data) == 0 || len(data) > maxRecord {
+		return errUnconfirmed
+	}
+	return t.verify(ctx, o, data)
+}

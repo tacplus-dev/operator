@@ -34,10 +34,23 @@ type restorePins struct {
 	Plan            bootstrap.KernelRestore           `json:"plan"`
 }
 
-func checkRestore(raw []byte, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
+func runRestore(args []string, raw []byte, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
 	fail := func(reason string) int {
-		fmt.Fprintln(stderr, "FAIL restore-check:", reason)
+		fmt.Fprintf(stderr, "FAIL %s: %s\n", args[0], reason)
 		return 1
+	}
+	establish := args[0] == "restore-establish"
+	var installed pins
+	if establish {
+		var err error
+		installed, err = reviewedPins(raw)
+		if err != nil {
+			return fail("invalid preparation pins")
+		}
+		raw, err = os.ReadFile(args[2])
+		if err != nil {
+			return fail("missing restore plan")
+		}
 	}
 	var p restorePins
 	if json.Unmarshal(raw, &p, json.RejectUnknownMembers(true)) != nil || !positive(p.JobID) || p.JobID != getenv("CI_JOB_ID") ||
@@ -50,10 +63,18 @@ func checkRestore(raw []byte, getenv func(string) string, stdout, stderr io.Writ
 	}
 	plan := p.Plan
 	t := plan.Target
-	installed := pins{ProjectID: t.ProjectID, PipelineID: t.PipelineID, KubeSystemUID: t.ClusterUID, Namespace: t.Namespace, NamespaceUID: t.NamespaceUID,
-		OwnerNamespace: t.OwnerNamespace, OwnerNamespaceUID: t.OwnerNamespaceUID, InstallationID: t.InstallationID, StorageClass: t.StorageClass, Driver: t.Driver, ReceiptPrefix: p.ReceiptPrefix, deadlineAt: deadline}
-	if _, err := installed.retention(nil).Location(); err != nil || !uuidPattern.MatchString(plan.ReceiptUID) {
-		return fail("invalid replacement receipt pins")
+	if establish {
+		if !bootstrap.ValidReplacementHelper(args[3]) || plan.Target != installed.target() || p.ReceiptPrefix != installed.ReceiptPrefix || plan.ReceiptUID != "" || plan.SecretUID != "" || plan.MarkerUID != "" || plan.MarkerVersion != "" ||
+			!independentDigests(args[4], args[5], plan) {
+			return fail("invalid preparation, publication or mapping pins")
+		}
+		installed.deadlineAt = deadline
+	} else {
+		installed = pins{ProjectID: t.ProjectID, PipelineID: t.PipelineID, KubeSystemUID: t.ClusterUID, Namespace: t.Namespace, NamespaceUID: t.NamespaceUID,
+			OwnerNamespace: t.OwnerNamespace, OwnerNamespaceUID: t.OwnerNamespaceUID, InstallationID: t.InstallationID, StorageClass: t.StorageClass, Driver: t.Driver, ReceiptPrefix: p.ReceiptPrefix, deadlineAt: deadline}
+		if _, err := installed.retention(nil).Location(); err != nil || !uuidPattern.MatchString(plan.ReceiptUID) {
+			return fail("invalid replacement receipt pins")
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -65,6 +86,35 @@ func checkRestore(raw []byte, getenv func(string) string, stdout, stderr io.Writ
 	}
 	defer closeClients()
 	a := newAuthority(installed, c.kube, installed.retention(c.store), stdout)
+	if establish {
+		stage := bootstrap.RestoreStage{ClaimUID: plan.ClaimUID, VolumeUID: plan.VolumeUID, Handle: plan.Handle}
+		evidence, err := installed.replacementRecord(stage, args[3])
+		if err != nil || a.record.CheckAbsent(ctx) != nil || a.record.VerifyReplacement(ctx, evidence) != nil {
+			return fail("replacement or receipt slot unconfirmed")
+		}
+		source, err := installed.readSource(ctx, c.kube)
+		if err != nil {
+			return fail("source unconfirmed")
+		}
+		defer clear(source)
+		fence := func(ctx context.Context) error {
+			current, err := installed.readSource(ctx, c.kube)
+			clear(current)
+			if err != nil || a.record.VerifyReplacement(ctx, evidence) != nil || !independentDigests(args[4], args[5], plan) {
+				return errRefused
+			}
+			if a.receiptUID != "" && a.record.Verify(ctx, a.receiptUID, p.ConfigSHA256) != nil {
+				return errRefused
+			}
+			return a.Fence(ctx)
+		}
+		p.Plan, err = bootstrap.EstablishKernelRestore(ctx, c.kube, c.meta, source, plan, p.Stages, p.ConfigSHA256, p.BootstrapSHA256, fence, a.Retain)
+		if err != nil || p.checkOwner(ctx, a) != nil || fence(ctx) != nil {
+			return fail("storage or configuration unconfirmed, keep isolated and reconcile")
+		}
+		fmt.Fprintf(stdout, "PASS restore-establish receipt_uid=%s marker_uid=%s marker_version=%q secret_uid=%s no restore authorized\n", printable(p.Plan.ReceiptUID), printable(p.Plan.MarkerUID), p.Plan.MarkerVersion, printable(p.Plan.SecretUID))
+		return 0
+	}
 	if p.checkOwner(ctx, a) != nil {
 		return fail("replacement owner evidence unavailable")
 	}
@@ -100,4 +150,28 @@ func (p restorePins) checkOwner(ctx context.Context, a *authority) error {
 		return errRefused
 	}
 	return ctx.Err()
+}
+
+// Separate protected publisher and measurement files are digest comparisons
+// only. They confer no approval and do not establish prior non-use.
+func independentDigests(latest, measured string, plan bootstrap.KernelRestore) bool {
+	read := func(path string, want [32]byte) os.FileInfo {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || want == [32]byte{} {
+			return nil
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 66))
+		value := fmt.Sprintf("%x", want)
+		if err != nil || string(raw) != value && string(raw) != value+"\n" {
+			return nil
+		}
+		return info
+	}
+	published, observed := read(latest, plan.Manifest), read(measured, plan.Targets)
+	return published != nil && observed != nil && !os.SameFile(published, observed)
 }

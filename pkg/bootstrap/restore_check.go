@@ -47,8 +47,7 @@ func CheckKernelRestoreStorage(ctx context.Context, client kubernetes.Interface,
 			return errors.New("unexpected restoring marker")
 		}
 		s, err := api.Secrets(r.namespace).Get(ctx, plan.Secret, meta.GetOptions{})
-		if err != nil || plan.SecretUID == "" || string(s.UID) != plan.SecretUID || s.DeletionTimestamp != nil || len(s.OwnerReferences) != 0 ||
-			!ptr.Deref(s.Immutable, false) || len(s.Data) != 2 || string(s.Data["marker.json"]) != raw || len(s.Data["bootstrap.yaml"]) == 0 || configDigest(s.Data["bootstrap.yaml"]) != digest {
+		if err != nil || string(s.UID) != plan.SecretUID || !validRestoreInput(s, plan, raw, digest) {
 			return errors.New("unexpected immutable restore input")
 		}
 		return ctx.Err()
@@ -56,8 +55,20 @@ func CheckKernelRestoreStorage(ctx context.Context, client kubernetes.Interface,
 	if err := input(); err != nil {
 		return err
 	}
+	if err := a.checkRestoreDisks(ctx, md, r, plan, stages); err != nil {
+		return err
+	}
+	return input()
+}
+
+func (a cloudInstall) checkRestoreDisks(ctx context.Context, md metadata.Interface, r kernelReceipt, plan KernelRestore, stages map[string]RestoreStage) error {
+	api := a.client.CoreV1()
+	claim, err := api.PersistentVolumeClaims(r.namespace).Get(ctx, "data-kernel-0", meta.GetOptions{})
+	if err != nil || !freshKernelClaim(claim, r.claimUID) || claim.Status.Phase != core.ClaimBound || ptr.Deref(claim.Spec.StorageClassName, "") != a.class || ptr.Deref(claim.Spec.VolumeMode, core.PersistentVolumeFilesystem) != core.PersistentVolumeFilesystem {
+		return errors.New("unexpected replacement claim")
+	}
 	pv, err := kernelVolume(ctx, api, r.namespace, r.installation, r.claimUID)
-	if err != nil || !r.matches(pv) || pv.Spec.StorageClassName != a.class || pv.Spec.PersistentVolumeReclaimPolicy != core.PersistentVolumeReclaimDelete ||
+	if err != nil || claim.Spec.VolumeName != pv.Name || !r.matches(pv) || pv.Spec.StorageClassName != a.class || pv.Spec.PersistentVolumeReclaimPolicy != core.PersistentVolumeReclaimDelete ||
 		pv.Annotations["pv.kubernetes.io/provisioned-by"] != r.driver || ptr.Deref(pv.Spec.VolumeMode, core.PersistentVolumeFilesystem) != core.PersistentVolumeFilesystem {
 		return errors.New("unexpected replacement volume")
 	}
@@ -114,8 +125,10 @@ func CheckKernelRestoreStorage(ctx context.Context, client kubernetes.Interface,
 	if err := errors.Join(a.writerInventory(ctx, md, false)...); err != nil {
 		return err
 	}
-	if err := a.checkTarget(ctx, false); err != nil {
-		return err
-	}
-	return input()
+	return a.checkTarget(ctx, false)
+}
+
+func validRestoreInput(s *core.Secret, plan KernelRestore, raw, digest string) bool {
+	return s.Name == plan.Secret && s.Namespace == plan.Target.Namespace && s.UID != "" && s.DeletionTimestamp == nil && len(s.OwnerReferences) == 0 &&
+		ptr.Deref(s.Immutable, false) && len(s.Data) == 2 && string(s.Data["marker.json"]) == raw && len(s.Data["bootstrap.yaml"]) != 0 && configDigest(s.Data["bootstrap.yaml"]) == digest
 }

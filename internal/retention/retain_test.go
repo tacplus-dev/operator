@@ -226,3 +226,18 @@ func TestReplacementRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	s := &fakeStore{}
+	r := target(s)
+	data := []byte("prepared")
+	if r.VerifyReplacement(ctx, data) == nil || r.RetainReplacement(ctx, data) != nil || r.VerifyReplacement(ctx, data) != nil || r.VerifyReplacement(ctx, []byte("other")) == nil {
+		t.Fatal("expected exact retained evidence")
+	}
+	s.bump = true
+	if r.VerifyReplacement(ctx, data) == nil || s.creates != 1 {
+		t.Fatal("unstable generation or unexpected write")
+	}
+}

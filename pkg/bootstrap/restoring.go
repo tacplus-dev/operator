@@ -35,8 +35,17 @@ func (b restoreBinding) expected() restoreObservation {
 
 func (b restoreBinding) document() (string, error) {
 	r := b.receipt
-	if r.receiptUID == "" || r.cluster == "" || r.namespace == "" || r.namespaceUID == "" ||
-		r.claimUID == "" || r.markerUID == "" || r.driver == "" || r.handle == "" ||
+	if r.receiptUID == "" || r.markerUID == "" {
+		return "", errors.New("incomplete offline restore binding")
+	}
+	return b.markerDocument()
+}
+
+// The marker payload precedes both server-assigned ConfigMap identities.
+func (b restoreBinding) markerDocument() (string, error) {
+	r := b.receipt
+	if r.cluster == "" || r.namespace == "" || r.namespaceUID == "" ||
+		r.claimUID == "" || r.driver == "" || r.handle == "" ||
 		!validInstallationID(r.installation) || !validInstallationID(r.volumeUID) ||
 		b.manifest == [32]byte{} || b.targets == [32]byte{} {
 		return "", errors.New("incomplete offline restore binding")
