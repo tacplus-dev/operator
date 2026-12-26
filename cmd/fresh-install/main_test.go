@@ -395,6 +395,16 @@ func TestRestoreEstablish(t *testing.T) {
 			if tc == "aliased" {
 				measured = latest
 			}
+			if tc == "valid-record" {
+				path := write("plan", raw)
+				if code, _, _ := h.run(t, "restore-dispatch", path, helper, latest, measured); code != 2 {
+					t.Fatal("unexpected dispatch command")
+				}
+				code, _, stderr := h.run(t, "restore-check", path, helper, latest, measured)
+				if code != 1 || !strings.Contains(stderr, "FAIL restore-check") || len(h.kube.Actions()) != 0 {
+					t.Fatalf("incomplete handoff: %d %s", code, stderr)
+				}
+			}
 			code, _, stderr := h.run(t, "restore-establish", write("plan", raw), helper, latest, measured)
 			if code != 1 || !strings.Contains(stderr, "FAIL restore-establish") || h.store.writes != before || h.checks != 0 {
 				t.Fatalf("code %d %s", code, stderr)

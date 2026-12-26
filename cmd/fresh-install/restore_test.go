@@ -30,6 +30,7 @@ import (
 
 func TestPlannedRestore(t *testing.T) {
 	for _, scenario := range []string{
+		"full", "full-helper", "full-render", "full-record", "full-late-file", "full-late-record", "full-late-receipt", "full-late-source",
 		"ok", "wrong-job", "unprotected", "unknown", "receipt", "record", "input", "marker", "owner-uid", "driver", "missing",
 		"writable-old", "writable-backup", "writable-latest", "writable-observed", "rebound", "changed",
 		"duplicate", "alias", "other-pv", "pod", "controller", "denied", "attached", "replacement", "in-use", "node-attached", "partial", "no-nodes", "inventory-error",
@@ -73,7 +74,7 @@ func TestPlannedRestore(t *testing.T) {
 			store := &memStore{}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			if scenario != "record" {
+			if scenario != "record" && scenario != "full-record" {
 				if err := p.retention(store).Retain(ctx, receiptUID, docSHA); err != nil {
 					t.Fatal(err)
 				}
@@ -237,8 +238,78 @@ func TestPlannedRestore(t *testing.T) {
 				return &clients{kube: cl, meta: md, store: store}, func() {}, nil
 			}}
 			var out, errout bytes.Buffer
-			code := run([]string{"restore-check", path}, jobEnv(env), &out, &errout, d)
-			if scenario == "ok" {
+			args := []string{"restore-check", path}
+			rendered := false
+			if strings.HasPrefix(scenario, "full") {
+				src := newHarness(t).secret
+				src.Data[bootstrap.UniConfigSecretKey] = []byte("test")
+				add(src)
+				helper := "operator@sha256:" + strings.Repeat("a", 64)
+				a := newAuthority(p, cl, p.retention(store), &out)
+				if err := a.retainReplacement(ctx, bootstrap.RestoreStage{ClaimUID: claimUID, VolumeUID: volumeUID, Handle: plan.Handle}, helper); err != nil {
+					t.Fatal(err)
+				}
+				cl.ClearActions()
+				write := func(data string) string {
+					file := filepath.Join(t.TempDir(), "input")
+					if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+						t.Fatal(err)
+					}
+					return file
+				}
+				if scenario == "full-helper" {
+					helper = approvedImage
+				}
+				measured := write(fmt.Sprintf("%x", plan.Targets))
+				args = []string{"restore-check", write(validPins), path, helper, write(fmt.Sprintf("%x\n", plan.Manifest)), measured}
+				d.checkRestoreSource = func(source []byte, got bootstrap.KernelRestore, config, digest string) error {
+					rendered = true
+					if string(source) != "test" || got != plan || config != docSHA || digest != docSHA {
+						t.Fatal("wrong render inputs")
+					}
+					if scenario == "full-render" {
+						return errors.New("private detail")
+					}
+					return nil
+				}
+				cl.PrependReactor("list", "nodes", func(kt.Action) (bool, runtime.Object, error) {
+					switch scenario {
+					case "full-late-file":
+						if err := os.WriteFile(measured, []byte("changed"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					case "full-late-record":
+						o, err := p.retention(store).Location()
+						if err != nil {
+							t.Fatal(err)
+						}
+						delete(store.objects, o)
+					case "full-late-receipt":
+						receipt.Data["marker_uid"] = "changed"
+						if err := cl.Tracker().Update(core.SchemeGroupVersion.WithResource("configmaps"), receipt, p.OwnerNamespace); err != nil {
+							t.Fatal(err)
+						}
+					case "full-late-source":
+						src.ResourceVersion = "changed"
+						if err := cl.Tracker().Update(core.SchemeGroupVersion.WithResource("secrets"), src, p.Namespace); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return false, nil, nil
+				})
+			}
+			before := store.writes
+			code := run(args, jobEnv(env), &out, &errout, d)
+			if strings.HasPrefix(scenario, "full") && rendered != (scenario != "full-helper") {
+				t.Fatalf("unexpected render call: %v %s", rendered, errout.String())
+			}
+			if scenario == "full-record" && len(md.Actions()) != 0 {
+				t.Fatal("inventory ran without retained receipt")
+			}
+			if scenario == "full" && !strings.Contains(out.String(), "preparation verified") {
+				t.Fatal("extended check did not identify its scope")
+			}
+			if scenario == "ok" || scenario == "full" {
 				if code != 0 || !strings.Contains(out.String(), "no restore authorized") {
 					t.Fatalf("check failed %d %s %s", code, out.String(), errout.String())
 				}
@@ -256,7 +327,7 @@ func TestPlannedRestore(t *testing.T) {
 					t.Fatalf("unexpected write %v", a)
 				}
 			}
-			if store.writes > 1 {
+			if store.writes != before {
 				t.Fatal("wrote retention record")
 			}
 		})

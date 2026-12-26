@@ -156,6 +156,11 @@ func TestEstablishRestore(t *testing.T) {
 			if tc == "bootstrap" {
 				digest = "wrong"
 			}
+			if tc == "config" || tc == "bootstrap" {
+				if err := CheckKernelRestoreSource(source, p, config, digest); err == nil {
+					t.Fatal("accepted incorrect digest")
+				}
+			}
 			got, err := EstablishKernelRestore(ctx, cl, md, source, p, stages, config, digest, fence, retain)
 			n := map[string]int{"ok": 4, "marker": 1, "fence": 1, "receipt": 2, "retain": 3, "secret": 4, "late": 4}[tc]
 			expected := []string{"kernel-installation", FreshReceiptName, "retain", "input"}
@@ -166,6 +171,14 @@ func TestEstablishRestore(t *testing.T) {
 				p.ReceiptUID, p.MarkerUID, p.MarkerVersion, p.SecretUID = r.receiptUID, r.markerUID, "17", "input-id"
 				if got != p {
 					t.Fatal("incorrect handoff")
+				}
+				if err := CheckKernelRestoreSource(source, got, config, digest); err != nil {
+					t.Fatal(err)
+				}
+				other := got
+				other.Image = "other/" + image
+				if CheckKernelRestoreSource(source, other, config, digest) == nil {
+					t.Fatal("accepted different Kernel image")
 				}
 				if err := CheckKernelRestoreStorage(ctx, cl, md, got, stages, digest); err != nil {
 					t.Fatal(err)
