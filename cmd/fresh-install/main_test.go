@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -314,5 +315,98 @@ func TestRestorePrepareEvidence(t *testing.T) {
 	a = newAuthority(p, fake.NewClientset(h.secret), r, io.Discard)
 	if a.retainReplacement(ctx, stage, image) == nil || h.store.writes != 1 {
 		t.Fatal("wrote after source changed")
+	}
+}
+
+func TestRestoreEstablish(t *testing.T) {
+	for _, tc := range []string{"missing-record", "wrong-job", "latest", "measured", "preissued", "unknown", "source", "helper", "aliased", "prior", "invalid-helper", "valid-record"} {
+		t.Run(tc, func(t *testing.T) {
+			h := newHarness(t)
+			h.env = map[string]string{"CI_JOB_ID": "401"}
+			p, err := parsePins([]byte(h.pins), jobEnv(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := bootstrap.RestoreStage{ClaimUID: claimUID, VolumeUID: volumeUID, Handle: "disk"}
+			helper := "operator@sha256:" + strings.Repeat("a", 64)
+			plan := bootstrap.KernelRestore{Target: p.target(), ClaimUID: claimUID, VolumeUID: volumeUID, Handle: "disk", Manifest: [32]byte{1}, Targets: [32]byte{2}, Secret: "restore-input", Image: approvedImage, MaxBytes: 1234, Stopped: "old", Copy: "backup", Pinned: "latest", Measured: "observed"}
+			request := restorePins{ProjectID: p.ProjectID, PipelineID: p.PipelineID, JobID: "401", DeadlineSeconds: p.DeadlineSeconds, ReceiptPrefix: p.ReceiptPrefix, Plan: plan, ConfigSHA256: docSHA, BootstrapSHA256: docSHA, Stages: map[string]bootstrap.RestoreStage{}}
+			for _, name := range []string{"old", "backup", "latest", "observed"} {
+				request.Stages[name] = bootstrap.RestoreStage{ClaimUID: "c-" + name, VolumeUID: "v-" + name, Handle: "h-" + name}
+			}
+			dir := t.TempDir()
+			write := func(name string, data []byte) string {
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			if tc == "wrong-job" {
+				request.JobID = "402"
+			}
+			if tc == "aliased" {
+				request.Plan.Targets = request.Plan.Manifest
+			}
+			if tc == "invalid-helper" {
+				helper = "operator:latest"
+			}
+			if tc == "preissued" {
+				request.Plan.MarkerUID = markerUID
+			}
+			if tc == "latest" {
+				plan.Manifest[0]++
+			}
+			if tc == "measured" {
+				plan.Targets[0]++
+			}
+			if tc == "source" {
+				h.secret.ResourceVersion = "222"
+			}
+			raw, err := jsonv2.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "unknown" {
+				raw = append([]byte(`{"approved":true,`), raw[1:]...)
+			}
+			if tc != "missing-record" {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				if tc == "prior" {
+					if err := p.retention(h.store).Retain(ctx, receiptUID, docSHA); err != nil {
+						t.Fatal(err)
+					}
+				}
+				data, err := json.Marshal(replacementEvidence{1, p.target(), stage, p.SourceSecret.UID, p.SourceSecret.SHA256, helper})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.retention(h.store).RetainReplacement(ctx, data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc == "helper" {
+				helper = approvedImage
+			}
+			before := h.store.writes
+			latest := write("latest", fmt.Appendf(nil, "%x\n", plan.Manifest))
+			measured := write("measured", fmt.Appendf(nil, "%x", plan.Targets))
+			if tc == "aliased" {
+				measured = latest
+			}
+			code, _, stderr := h.run(t, "restore-establish", write("plan", raw), helper, latest, measured)
+			if code != 1 || !strings.Contains(stderr, "FAIL restore-establish") || h.store.writes != before || h.checks != 0 {
+				t.Fatalf("code %d %s", code, stderr)
+			}
+			if (tc == "valid-record") != strings.Contains(stderr, "storage or configuration") {
+				t.Fatal(stderr)
+			}
+			for _, a := range h.kube.Actions() {
+				if a.GetVerb() != "get" && a.GetVerb() != "list" {
+					t.Fatal("unexpected mutation")
+				}
+			}
+		})
 	}
 }

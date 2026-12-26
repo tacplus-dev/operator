@@ -78,12 +78,15 @@ func (a cloudInstall) checkReplacement(ctx context.Context, md metadata.Interfac
 	return a.check(ctx)
 }
 
+// ValidReplacementHelper checks the same image pin at preparation and consumption.
+func ValidReplacementHelper(image string) bool { return pinnedImage.MatchString(image) }
+
 // PrepareRestoreReplacement starts from fresh pins, never a previous bind.
 // The supervisor keeps exclusive ownership through both mounts and retention.
 // The record is evidence for mapping review only. It cannot authorize restore.
 func PrepareRestoreReplacement(ctx context.Context, client kubernetes.Interface, md metadata.Interface, source []byte,
 	target FreshFleetTarget, image string, fence func(context.Context) error, retain func(RestoreStage) error) error {
-	if !pinnedImage.MatchString(image) || retain == nil {
+	if !ValidReplacementHelper(image) || retain == nil {
 		return errors.New("expected pinned replacement helper and retention")
 	}
 	stage, err := BindRestoreReplacement(ctx, client, md, source, target, fence)

@@ -58,13 +58,22 @@ func positive(s string) bool {
 // parsePins decodes the pins file strictly and checks it against the running
 // GitLab job (jobDeadline).
 func parsePins(raw []byte, getenv func(string) string) (pins, error) {
+	p, err := reviewedPins(raw)
+	if err != nil {
+		return pins{}, err
+	}
+	if p.deadlineAt, err = jobDeadline(getenv, p.ProjectID, p.PipelineID, p.DeadlineSeconds); err != nil {
+		return pins{}, err
+	}
+	return p, nil
+}
+
+// Installation pins can belong to an earlier preparation pipeline. The
+// consuming job checks its own scope and deadline separately.
+func reviewedPins(raw []byte) (pins, error) {
 	var p pins
 	if err := json.Unmarshal(raw, &p, json.RejectUnknownMembers(true)); err != nil {
 		return pins{}, fmt.Errorf("invalid pins file: %w", err)
-	}
-	var err error
-	if p.deadlineAt, err = jobDeadline(getenv, p.ProjectID, p.PipelineID, p.DeadlineSeconds); err != nil {
-		return pins{}, err
 	}
 	if p.ClusterID == "" {
 		return pins{}, errors.New("cluster_id is required")
