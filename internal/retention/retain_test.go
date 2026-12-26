@@ -203,3 +203,26 @@ func TestCheckAbsentRefusesUnwritable(t *testing.T) {
 		t.Fatal("unwritable prefix accepted")
 	}
 }
+
+func TestReplacementRecord(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for _, s := range []*fakeStore{{}, {bump: true}, {corrupt: true}, {lost: true}} {
+		r := target(s)
+		body := []byte("replacement")
+		if err := r.CheckReplacementAbsent(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantErr := s.bump || s.corrupt || s.lost
+		err := r.RetainReplacement(ctx, body)
+		if (err != nil) != wantErr {
+			t.Fatalf("unexpected retention result %v", err)
+		}
+		if r.CheckReplacementAbsent(ctx) == nil || r.CheckAbsent(ctx) != nil {
+			t.Fatal("replacement must occupy its own slot")
+		}
+		if r.RetainReplacement(ctx, body) == nil {
+			t.Fatal("adopted existing evidence")
+		}
+	}
+}

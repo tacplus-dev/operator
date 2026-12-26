@@ -46,7 +46,7 @@ func TestCloudInstall(t *testing.T) {
 	}
 	uc.Services["kernel"] = "cluster_id: " + want.cluster + "\n"
 	source := mustUniConfigYAML(t, uc)
-	for _, scenario := range []string{"restore-bind", "restore-foreign-claim", "restore-changed-uid", "restore-incomplete-claims", "restore-readonly", "restore-lost-fence", "ok", "refused-phase", "lost-phase", "lost-before-phase", "prior-history", "reverted-marker", "rejected-input", "edge-missing", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
+	for _, scenario := range []string{"restore-prepare-wrong-result", "restore-prepare-fence", "restore-prepare-after-record", "restore-prepare", "restore-prepare-fail", "restore-prepare-verify", "restore-prepare-alias", "restore-prepare-record", "restore-bind", "restore-foreign-claim", "restore-changed-uid", "restore-incomplete-claims", "restore-readonly", "restore-lost-fence", "ok", "refused-phase", "lost-phase", "lost-before-phase", "prior-history", "reverted-marker", "rejected-input", "edge-missing", "interrupted", "pods", "oversized-log", "lost-input", "wrong-input", "claim-replaced", "claim-lost", "no-retain", "lost-retain", "no-fence", "lost-fence", "foreign-owner", "tenant-owner", "reserved-owner", "foreign-cluster", "prebound", "existing-marker", "existing-receipt", "no-claim-uid", "retained", "attached", "in-use", "on-node", "skip-attach", "replaced-driver", "stale-receipt"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			ns := func(name, uid string) *corev1.Namespace {
@@ -281,6 +281,8 @@ func TestCloudInstall(t *testing.T) {
 					})
 				}
 				var phases []string
+				helper := "operator@sha256:" + strings.Repeat("a", 64)
+				preparing := strings.HasPrefix(scenario, "restore-prepare")
 				cl.PrependReactor("create", "pods", func(ac ktesting.Action) (bool, runtime.Object, error) {
 					p := ac.(ktesting.CreateAction).GetObject().(*corev1.Pod)
 					p.Name = p.GenerateName + "abc"
@@ -288,6 +290,26 @@ func TestCloudInstall(t *testing.T) {
 					phases = append(phases, p.GenerateName)
 					p.Status.Phase = corev1.PodSucceeded
 					p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "offline", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}}}
+					if preparing && len(phases) > 1 {
+						write := len(phases) == 2
+						c := p.Spec.Containers[0]
+						mode := "verify"
+						if write {
+							mode = "create"
+						}
+						if len(p.Spec.Volumes) != 1 || len(c.VolumeMounts) != 1 || c.VolumeMounts[0].MountPath != helm.KernelDataMount || c.VolumeMounts[0].ReadOnly == write ||
+							p.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly == write || p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "data-kernel-0" ||
+							c.Image != helper || fmt.Sprint(c.Command) != "[/schematic-operator replacement-directory "+mode+"]" ||
+							*p.Spec.SecurityContext.RunAsUser != 65532 || (p.Spec.SecurityContext.FSGroup != nil) != write || *p.Spec.AutomountServiceAccountToken {
+							t.Fatal("unsafe replacement pod")
+						}
+						if scenario != "restore-prepare-wrong-result" || write {
+							p.Status.ContainerStatuses[0].State.Terminated.Message = "replacement-directory " + mode
+						}
+						if write && scenario == "restore-prepare-fail" || !write && scenario == "restore-prepare-verify" {
+							p.Status.Phase = corev1.PodFailed
+						}
+					}
 					if len(phases) == 1 {
 						if restore && (len(p.Spec.Containers[0].VolumeMounts) != 0 || len(p.Spec.Volumes) != 1 || p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "data-kernel-0") {
 							t.Fatal("replacement binder must only reference the claim without mounting it")
@@ -301,6 +323,15 @@ func TestCloudInstall(t *testing.T) {
 						if err := cl.Tracker().Add(pv); err != nil {
 							t.Fatal(err)
 						}
+						if scenario == "restore-prepare-alias" {
+							alias := pv.DeepCopy()
+							alias.Name = "other"
+							if err := cl.Tracker().Add(alias); err != nil {
+								t.Fatal(err)
+							}
+						}
+						claim.Annotations = map[string]string{"pv.kubernetes.io/bind-completed": "yes"}
+						claim.Finalizers = []string{"kubernetes.io/pvc-protection"}
 						claim.Namespace = want.namespace
 						claim.Spec.StorageClassName = &a.class
 						if err := cl.Tracker().Update(corev1.SchemeGroupVersion.WithResource("persistentvolumeclaims"), claim, want.namespace); err != nil {
@@ -317,9 +348,9 @@ func TestCloudInstall(t *testing.T) {
 						review.Status.Allowed = true
 						return true, review, nil
 					})
-					removed := false
+					removed := 0
 					cl.PrependReactor("list", "persistentvolumeclaims", func(ac ktesting.Action) (bool, runtime.Object, error) {
-						if !removed {
+						if removed == 0 {
 							return false, nil, nil
 						}
 						obj, err := cl.Tracker().List(ac.GetResource(), corev1.SchemeGroupVersion.WithKind("PersistentVolumeClaim"), ac.GetNamespace())
@@ -338,19 +369,50 @@ func TestCloudInstall(t *testing.T) {
 						return true, list, nil
 					})
 					cl.PrependReactor("delete", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
-						removed = true
-						trusted = scenario != "restore-lost-fence"
+						removed++
+						trusted = scenario != "restore-lost-fence" && !(scenario == "restore-prepare-fence" && removed == 3)
 						return false, nil, nil
 					})
 					target := FreshFleetTarget{ProjectID: a.projectID, PipelineID: a.pipelineID, ClusterID: want.cluster, ClusterUID: a.clusterUID,
 						Namespace: want.namespace, NamespaceUID: want.namespaceUID, OwnerNamespace: a.owner, OwnerNamespaceUID: a.ownerUID,
 						StorageClass: a.class, StorageClassUID: a.classUID, Driver: want.driver, DriverUID: a.driverUID, InstallationID: want.installation}
-					got, err := BindRestoreReplacement(ctx, cl, md, source, target, a.fence)
+					var got RestoreStage
+					var err error
+					recorded := false
+					if preparing {
+						err = PrepareRestoreReplacement(ctx, cl, md, source, target, helper, a.fence, func(stage RestoreStage) error {
+							if stage != (RestoreStage{want.claimUID, want.volumeUID, want.handle}) || len(phases) != 3 || removed != 3 {
+								t.Fatal("invalid handoff")
+							}
+							recorded = true
+							trusted = scenario != "restore-prepare-after-record"
+							if scenario == "restore-prepare-record" {
+								return errors.New("retention failed")
+							}
+							return nil
+						})
+					} else {
+						got, err = BindRestoreReplacement(ctx, cl, md, source, target, a.fence)
+					}
 					var writes []string
 					for _, ac := range cl.Actions() {
 						if ac.GetVerb() != "get" && ac.GetVerb() != "list" && ac.GetResource().Resource != "selfsubjectaccessreviews" {
 							writes = append(writes, ac.GetVerb()+" "+ac.GetResource().Resource)
 						}
+					}
+					if preparing {
+						count := 3
+						if scenario == "restore-prepare-alias" {
+							count = 1
+						}
+						if scenario == "restore-prepare-fail" {
+							count = 2
+						}
+						if len(phases) != count || fmt.Sprint(writes) != "[create persistentvolumeclaims"+strings.Repeat(" create pods delete pods", count)+"]" ||
+							recorded != (scenario == "restore-prepare" || scenario == "restore-prepare-record" || scenario == "restore-prepare-after-record") || (err == nil) != (scenario == "restore-prepare") {
+							t.Fatalf("phases %v writes %v recorded %v error %v", phases, writes, recorded, err)
+						}
+						return
 					}
 					if fmt.Sprint(phases) != "[kernel-bind-]" || fmt.Sprint(writes) != "[create persistentvolumeclaims create pods delete pods]" {
 						t.Fatalf("unexpected phases %v writes %v: %v", phases, writes, err)

@@ -152,3 +152,34 @@ func (t Target) verify(ctx context.Context, o Object, record []byte) error {
 	}
 	return nil
 }
+
+// Replacement evidence precedes approval. Keep the installation receipt
+// slot free for the independently authorized restoring marker and bound config.
+func (t Target) replacement(ctx context.Context) (Object, error) {
+	o, err := t.Location()
+	if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil || t.Store == nil || err != nil {
+		return Object{}, errUnconfirmed
+	}
+	o.Name += ".replacement"
+	return o, nil
+}
+
+func (t Target) CheckReplacementAbsent(ctx context.Context) error {
+	o, err := t.replacement(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := t.Store.Generation(ctx, o); !errors.Is(err, ErrNotExist) {
+		return errors.New("cannot confirm absence of prior replacement evidence")
+	}
+	return nil
+}
+
+// RetainReplacement never adopts a prior object, even on an ambiguous Create.
+func (t Target) RetainReplacement(ctx context.Context, data []byte) error {
+	o, err := t.replacement(ctx)
+	if err != nil || len(data) == 0 || len(data) > maxRecord || t.Store.Create(ctx, o, data) != nil {
+		return errUnconfirmed
+	}
+	return t.verify(ctx, o, data)
+}
