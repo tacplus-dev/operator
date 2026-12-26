@@ -175,12 +175,16 @@ func (a cloudInstall) run(ctx context.Context, source []byte) ([]byte, string, e
 	return a.start(ctx, source)
 }
 
-func (a cloudInstall) runPod(ctx context.Context, r kernelReceipt, image, phase, secret string) (out []byte, err error) {
+func (a cloudInstall) runPod(ctx context.Context, r kernelReceipt, image, phase, secret string) ([]byte, error) {
+	return a.runOfflinePod(ctx, r, phase, installPod(r.namespace, phase, image, secret))
+}
+
+func (a cloudInstall) runOfflinePod(ctx context.Context, r kernelReceipt, phase string, pod *corev1.Pod) (out []byte, err error) {
 	pods := a.client.CoreV1().Pods(r.namespace)
 	if err := a.check(ctx); err != nil {
 		return nil, err
 	}
-	p, err := pods.Create(ctx, installPod(r.namespace, phase, image, secret), metav1.CreateOptions{})
+	p, err := pods.Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil || p.Name == "" || p.UID == "" {
 		return nil, errors.New("offline pod creation unconfirmed")
 	}
