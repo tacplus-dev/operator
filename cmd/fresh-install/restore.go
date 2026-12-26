@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jody Scott
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	core "k8s.io/api/core/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/tacplus-dev/operator/pkg/bootstrap"
+)
+
+// The outer IDs select the restore job. Plan.Target belongs to the replacement
+// installation's retained receipt. No approval or observation comes from JSON.
+type restorePins struct {
+	ProjectID       string                            `json:"project_id"`
+	PipelineID      string                            `json:"pipeline_id"`
+	JobID           string                            `json:"job_id"`
+	DeadlineSeconds int64                             `json:"deadline_seconds"`
+	ReceiptPrefix   string                            `json:"receipt_prefix"`
+	ConfigSHA256    string                            `json:"config_sha256"`
+	BootstrapSHA256 string                            `json:"bootstrap_sha256"`
+	Stages          map[string]bootstrap.RestoreStage `json:"stages"`
+	Plan            bootstrap.KernelRestore           `json:"plan"`
+}
+
+func checkRestore(raw []byte, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
+	fail := func(reason string) int {
+		fmt.Fprintln(stderr, "FAIL restore-check:", reason)
+		return 1
+	}
+	var p restorePins
+	if json.Unmarshal(raw, &p, json.RejectUnknownMembers(true)) != nil || !positive(p.JobID) || p.JobID != getenv("CI_JOB_ID") ||
+		!sha256hex.MatchString(p.ConfigSHA256) || !sha256hex.MatchString(p.BootstrapSHA256) {
+		return fail("invalid restore pins or job")
+	}
+	deadline, err := jobDeadline(getenv, p.ProjectID, p.PipelineID, p.DeadlineSeconds)
+	if err != nil || !time.Now().Before(deadline) {
+		return fail("job scope or deadline refused")
+	}
+	plan := p.Plan
+	t := plan.Target
+	installed := pins{ProjectID: t.ProjectID, PipelineID: t.PipelineID, KubeSystemUID: t.ClusterUID, Namespace: t.Namespace, NamespaceUID: t.NamespaceUID,
+		OwnerNamespace: t.OwnerNamespace, OwnerNamespaceUID: t.OwnerNamespaceUID, InstallationID: t.InstallationID, StorageClass: t.StorageClass, Driver: t.Driver, ReceiptPrefix: p.ReceiptPrefix, deadlineAt: deadline}
+	if _, err := installed.retention(nil).Location(); err != nil || !uuidPattern.MatchString(plan.ReceiptUID) {
+		return fail("invalid replacement receipt pins")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	c, closeClients, err := d.connect(ctx, getenv("KUBECONFIG"))
+	if err != nil {
+		return fail("connection unavailable")
+	}
+	defer closeClients()
+	a := newAuthority(installed, c.kube, installed.retention(c.store), stdout)
+	if p.checkOwner(ctx, a) != nil {
+		return fail("replacement owner evidence unavailable")
+	}
+	if bootstrap.CheckKernelRestoreStorage(ctx, c.kube, c.meta, plan, p.Stages, p.BootstrapSHA256) != nil {
+		return fail("stopped storage, input or writer inventory unconfirmed")
+	}
+	if p.checkOwner(ctx, a) != nil {
+		return fail("replacement owner evidence changed")
+	}
+	fmt.Fprintf(stdout, "PASS restore-check receipt_uid=%s snapshot only, no restore authorized\n", plan.ReceiptUID)
+	return 0
+}
+
+// The installation record binds the receipt and configuration only. It
+// cannot attest to the current job, publication or contents of the disks.
+func (p restorePins) checkOwner(ctx context.Context, a *authority) error {
+	plan := p.Plan
+	t := plan.Target
+	api := a.kube.CoreV1()
+	r, err := api.ConfigMaps(t.OwnerNamespace).Get(ctx, bootstrap.FreshReceiptName, meta.GetOptions{})
+	if err != nil || !a.pinnedReceipt(r, plan.ReceiptUID, p.ConfigSHA256) || r.Data["claim_uid"] != plan.ClaimUID ||
+		r.Data["marker_uid"] != plan.MarkerUID || r.Data["volume_uid"] != plan.VolumeUID || r.Data["handle"] != plan.Handle {
+		return errRefused
+	}
+	claim, err := api.PersistentVolumeClaims(t.Namespace).Get(ctx, "data-kernel-0", meta.GetOptions{})
+	if err != nil || string(claim.UID) != plan.ClaimUID || claim.Spec.VolumeName != r.Data["volume_name"] ||
+		claim.DeletionTimestamp != nil || claim.Status.Phase != core.ClaimBound || !exclusive(claim.Spec.AccessModes) ||
+		claim.Spec.DataSource != nil || claim.Spec.DataSourceRef != nil || ptr.Deref(claim.Spec.StorageClassName, "") != t.StorageClass ||
+		ptr.Deref(claim.Spec.VolumeMode, core.PersistentVolumeFilesystem) != core.PersistentVolumeFilesystem {
+		return errRefused
+	}
+	if a.record.Verify(ctx, plan.ReceiptUID, p.ConfigSHA256) != nil {
+		return errRefused
+	}
+	return ctx.Err()
+}

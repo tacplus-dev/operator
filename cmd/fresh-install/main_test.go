@@ -245,3 +245,13 @@ func TestUsage(t *testing.T) {
 		t.Fatal("connected without an explicit kubeconfig")
 	}
 }
+
+func TestRestoreBindRequiresPreflight(t *testing.T) {
+	h := newHarness(t)
+	// The harness permits the read-only check but has no pinned namespaces.
+	code, stdout, stderr := h.run(t, "restore-bind")
+	if code != 1 || h.checks != 1 || !strings.Contains(stderr, "FAIL restore-bind: unexpected installation namespace identity") {
+		t.Fatalf("restore binding skipped installer preflight: %d %s %s", code, stdout, stderr)
+	}
+	h.onlyReads(t)
+}

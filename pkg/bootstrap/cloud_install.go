@@ -122,7 +122,7 @@ func (a cloudInstall) checkTarget(ctx context.Context, preflight bool) error {
 
 func (a cloudInstall) checkStopped(ctx context.Context) error {
 	pods, err := a.client.CoreV1().Pods(a.target.namespace).List(ctx, metav1.ListOptions{Limit: 1})
-	if err != nil || len(pods.Items) != 0 {
+	if err != nil || len(pods.Items) != 0 || pods.Continue != "" {
 		return errors.New("expected stopped installation namespace")
 	}
 	return nil
@@ -197,32 +197,54 @@ func (a cloudInstall) detached(ctx context.Context, r kernelReceipt) (string, er
 		pv.Annotations["pv.kubernetes.io/provisioned-by"] != r.driver {
 		return "", errors.New("unexpected disposable kernel volume")
 	}
-	attachments, err := a.client.StorageV1().VolumeAttachments().List(ctx, metav1.ListOptions{})
-	if err != nil {
+	if err := a.checkDetach(ctx, map[string]string{pv.Name: r.handle}); err != nil {
 		return "", err
 	}
+	return pv.Name, nil
+}
+
+// The map keys are PV names as used by VolumeAttachments. Nodes report
+// CSI driver and handle instead. Even a pending attachment is a refusal.
+func (a cloudInstall) checkDetach(ctx context.Context, volumes map[string]string) error {
+	attachments, err := a.client.StorageV1().VolumeAttachments().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	if attachments.Continue != "" {
+		return errors.New("incomplete attachment inventory")
+	}
 	for _, att := range attachments.Items {
-		if ptr.Deref(att.Spec.Source.PersistentVolumeName, "") == pv.Name {
-			return "", errAttached
+		source := att.Spec.Source
+		if inline := source.InlineVolumeSpec; inline != nil && inline.CSI != nil && inline.CSI.Driver == a.target.driver {
+			for _, handle := range volumes {
+				if inline.CSI.VolumeHandle == handle {
+					return errAttached
+				}
+			}
+		}
+		if _, found := volumes[ptr.Deref(source.PersistentVolumeName, "")]; found {
+			return errAttached
 		}
 	}
 	// A completed pod can disappear before the kubelet releases its volume.
 	nodes, err := a.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-	if err != nil || len(nodes.Items) == 0 {
-		return "", errors.New("kernel volume detach not confirmed")
+	if err != nil || len(nodes.Items) == 0 || nodes.Continue != "" {
+		return errors.New("kernel volume detach not confirmed")
 	}
-	id := corev1.UniqueVolumeName("kubernetes.io/csi/" + r.driver + "^" + r.handle)
-	for _, n := range nodes.Items {
-		if slices.Contains(n.Status.VolumesInUse, id) {
-			return "", errAttached
-		}
-		for _, v := range n.Status.VolumesAttached {
-			if v.Name == id {
-				return "", errAttached
+	for _, handle := range volumes {
+		id := corev1.UniqueVolumeName("kubernetes.io/csi/" + a.target.driver + "^" + handle)
+		for _, n := range nodes.Items {
+			if slices.Contains(n.Status.VolumesInUse, id) {
+				return errAttached
+			}
+			for _, v := range n.Status.VolumesAttached {
+				if v.Name == id {
+					return errAttached
+				}
 			}
 		}
 	}
-	return pv.Name, nil
+	return ctx.Err()
 }
 
 // The exact private document stays with the protected caller. Only its

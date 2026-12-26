@@ -9,6 +9,8 @@
 //	fresh-install check   <pins.json>   read-only pre-run; never writes
 //	fresh-install install <pins.json>   the same pre-run, then bootstrap.InstallFreshFleet
 //	fresh-install repair  <pins.json>   correct the kernel image of that installation later (repairPins)
+//	fresh-install restore-bind <pins.json>   bind a disposable replacement without initialization
+//	fresh-install restore-check <pins.json>   read-only planned restore evidence (restorePins)
 //
 // The job runs on a protected ref and supplies KUBECONFIG, an explicit file
 // (never an in-cluster config or a default kubeconfig location; its exec
@@ -72,8 +74,8 @@ func main() {
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
-	if len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" {
-		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair <pins.json>")
+	if len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" && args[0] != "restore-bind" && args[0] != "restore-check" {
+		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair|restore-bind|restore-check <pins.json>")
 		return 2
 	}
 	fail := func(stage string, err error) int {
@@ -83,6 +85,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d 
 	raw, err := os.ReadFile(args[1])
 	if err != nil {
 		return fail("pins", errors.New("cannot read pins file"))
+	}
+	if args[0] == "restore-check" {
+		return checkRestore(raw, getenv, stdout, stderr, d)
 	}
 	if args[0] == "repair" {
 		return repair(raw, getenv, stdout, stderr, d)
@@ -121,6 +126,14 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d 
 		return 0
 	}
 	authority := newAuthority(p, c.kube, record, stdout)
+	if args[0] == "restore-bind" {
+		bound, err := bootstrap.BindRestoreReplacement(ctx, c.kube, c.meta, source, p.target(), authority.Fence)
+		if err != nil {
+			return fail("restore-bind", err)
+		}
+		fmt.Fprintf(stdout, "PASS restore-bind claim_uid=%s volume_uid=%s handle=%q\n", bound.ClaimUID, bound.VolumeUID, bound.Handle)
+		return 0
+	}
 	doc, receipt, err := d.install(ctx, c.config, source, p.target(), authority.fleet())
 	if err != nil {
 		return fail("install", err)
