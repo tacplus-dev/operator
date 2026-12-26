@@ -22,7 +22,7 @@ import (
 )
 
 func TestOfflineRestorePod(t *testing.T) {
-	for _, tc := range []string{"success", "exit", "cancel", "cancel-running", "version", "limit", "alias", "marker"} {
+	for _, tc := range []string{"success", "exit", "cancel", "cancel-running", "version", "limit", "alias", "marker", "unbounded", "missing", "fence", "owner", "approval", "latest", "observation", "exclusion", "pipeline"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -58,7 +58,14 @@ func TestOfflineRestorePod(t *testing.T) {
 				input.Data["marker.json"] = []byte("other")
 			}
 			cl := fake.NewClientset(m, input, claim, pv, class, driver, ns("kube-system", "cluster"), ns("owner", "owner-id"), ns(r.namespace, r.namespaceUID), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}})
-			a := cloudInstall{client: cl, target: r, clusterUID: "cluster", owner: "owner", ownerUID: "owner-id", class: "zonal", classUID: "sc", driverUID: "driver", fence: func(ctx context.Context) error { return ctx.Err() }}
+			plan := KernelRestore{
+				Target: FreshFleetTarget{ProjectID: "1", PipelineID: "2", ClusterID: r.cluster, InstallationID: r.installation,
+					Namespace: r.namespace, NamespaceUID: r.namespaceUID, ClusterUID: "cluster", OwnerNamespace: "owner",
+					OwnerNamespaceUID: "owner-id", StorageClass: "zonal", StorageClassUID: "sc", Driver: r.driver, DriverUID: "driver"},
+				ReceiptUID: r.receiptUID, ClaimUID: r.claimUID, MarkerUID: r.markerUID, VolumeUID: r.volumeUID, Handle: r.handle,
+				Manifest: b.manifest, Targets: b.targets, Image: in.image, Secret: in.secret, SecretUID: in.secretUID,
+				MarkerVersion: in.markerVersion, Stopped: in.stopped, Copy: in.copy, Pinned: in.pinned, Measured: in.measured, MaxBytes: in.maxBytes,
+			}
 			calls, deletes := 0, 0
 			cl.PrependReactor("delete", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
 				deletes++
@@ -69,19 +76,19 @@ func TestOfflineRestorePod(t *testing.T) {
 				p := action.(ktesting.CreateAction).GetObject().(*corev1.Pod)
 				c := p.Spec.Containers[0]
 				want := []string{"java", "-cp", "/app/kernel.jar", "com.github.tacplusdev.kernel.cluster.RestoreInstallation",
-					"--config", "/etc/tacplus/bootstrap.yaml", "--stopped", "/restore/stopped", "--copy", "/restore/copy",
-					"--replacement", "/app/data", "--pinned", "/restore/pinned", "--measured", "/restore/measured",
+					"--config", "/etc/tacplus/bootstrap.yaml", "--stopped", "/restore/stopped/kernel", "--copy", "/restore/copy",
+					"--replacement", "/app/data/kernel", "--pinned", "/restore/pinned", "--measured", "/restore/measured",
 					"--manifest-sha256", "ab" + strings.Repeat("0", 62),
 					"--targets-sha256", "cd" + strings.Repeat("0", 62), "--max-bytes", "12345"}
 				if !slices.Equal(c.Command, want) || len(c.Args) != 0 || c.Image != in.image || p.Spec.RestartPolicy != corev1.RestartPolicyNever {
 					t.Fatalf("unexpected restore command %q", c.Command)
 				}
-				if len(c.VolumeMounts) != 6 || c.VolumeMounts[0].ReadOnly || p.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "data-kernel-0" || !c.VolumeMounts[1].ReadOnly || p.Spec.Volumes[1].Secret.SecretName != in.secret {
+				if len(c.VolumeMounts) != 6 || c.VolumeMounts[0].MountPath != "/app/data" || c.VolumeMounts[0].ReadOnly || p.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "data-kernel-0" || !c.VolumeMounts[1].ReadOnly || p.Spec.Volumes[1].Secret.SecretName != in.secret {
 					t.Fatal("incorrect replacement or input mount")
 				}
 				for i, name := range []string{"old", "backup", "latest", "observed"} {
 					v, mount := p.Spec.Volumes[i+2], c.VolumeMounts[i+2]
-					if v.PersistentVolumeClaim.ClaimName != name || !v.PersistentVolumeClaim.ReadOnly || !mount.ReadOnly || mount.Name != v.Name || mount.MountPath != []string{want[7], want[9], want[13], want[15]}[i] {
+					if v.PersistentVolumeClaim.ClaimName != name || !v.PersistentVolumeClaim.ReadOnly || !mount.ReadOnly || mount.Name != v.Name || mount.MountPath != []string{"/restore/stopped", want[9], want[13], want[15]}[i] {
 						t.Fatalf("incorrect mount for %s", name)
 					}
 				}
@@ -98,11 +105,50 @@ func TestOfflineRestorePod(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			guards := restoreGuards{approval: func() (restoreBinding, [32]byte, error) { return b, b.manifest, nil }, exclusion: func(restoreBinding) (restoreExclusion, error) {
-				return restoreExclusion{true, true, true, true, true, true, true, true}, nil
-			}}
-			err = a.restoreOffline(ctx, in, func() (restoreBinding, error) { return b, nil },
-				func() (restoreObservation, error) { return b.expected(), nil }, guards)
+			auth := KernelRestoreAuthority{
+				Fence: func(ctx context.Context) error {
+					if tc == "fence" {
+						return errors.New("lost fence")
+					}
+					return ctx.Err()
+				},
+				Owner: func(context.Context) (KernelRestore, error) {
+					current := plan
+					if tc == "owner" {
+						current.SecretUID = "other"
+					}
+					return current, nil
+				},
+				Approval: func(context.Context) (KernelRestore, [32]byte, error) {
+					approved, latest := plan, b.manifest
+					if tc == "approval" {
+						approved.Copy = "other"
+					}
+					if tc == "latest" {
+						latest[0]++
+					}
+					return approved, latest, nil
+				},
+				Observe: func(context.Context) (KernelRestoreObservation, error) {
+					got := KernelRestoreObservation{r.installation, r.volumeUID, r.claimUID, r.driver, r.handle, b.manifest, b.targets}
+					if tc == "observation" {
+						got.Targets[0]++
+					}
+					return got, nil
+				},
+				Exclusion: func(context.Context, KernelRestore) (KernelRestoreExclusion, error) {
+					return KernelRestoreExclusion{true, true, true, true, true, true, true, tc != "exclusion"}, nil
+				},
+			}
+			switch tc {
+			case "unbounded":
+				ctx = context.Background()
+			case "missing":
+				auth.Observe = nil
+			case "pipeline":
+				plan.Target.PipelineID = ""
+			}
+			err = RestoreKernelOffline(ctx, cl, plan, auth)
 			wantCalls := 0
 			if tc == "success" || tc == "exit" || tc == "cancel-running" {
 				wantCalls = 1

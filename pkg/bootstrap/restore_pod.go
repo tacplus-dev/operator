@@ -52,8 +52,8 @@ func (a cloudInstall) restoreOffline(ctx context.Context, in restorePodInputs, o
 			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: root.name, MountPath: "/restore/" + root.name, ReadOnly: true})
 		}
 		c.Command = []string{"java", "-cp", "/app/kernel.jar", "com.github.tacplusdev.kernel.cluster.RestoreInstallation",
-			"--config", "/etc/tacplus/bootstrap.yaml", "--stopped", "/restore/stopped", "--copy", "/restore/copy",
-			"--replacement", helm.KernelDataMount, "--pinned", "/restore/pinned", "--measured", "/restore/measured",
+			"--config", "/etc/tacplus/bootstrap.yaml", "--stopped", "/restore/stopped/kernel", "--copy", "/restore/copy",
+			"--replacement", helm.KernelDataMount + "/kernel", "--pinned", "/restore/pinned", "--measured", "/restore/measured",
 			"--manifest-sha256", hex.EncodeToString(b.manifest[:]), "--targets-sha256", hex.EncodeToString(b.targets[:]),
 			"--max-bytes", strconv.FormatInt(int64(in.maxBytes), 10)}
 		raw, err := b.document()
