@@ -10,6 +10,7 @@
 //	fresh-install install <pins.json>   the same pre-run, then bootstrap.InstallFreshFleet
 //	fresh-install repair  <pins.json>   correct the kernel image of that installation later (repairPins)
 //	fresh-install restore-bind <pins.json>   bind a disposable replacement without initialization
+//	fresh-install restore-prepare <pins.json> <operator-image@sha256:...>   fresh bind, prepare and retain evidence
 //	fresh-install restore-check <pins.json>   read-only planned restore evidence (restorePins)
 //
 // The job runs on a protected ref and supplies KUBECONFIG, an explicit file
@@ -30,6 +31,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -74,8 +76,9 @@ func main() {
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
-	if len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" && args[0] != "restore-bind" && args[0] != "restore-check" {
-		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair|restore-bind|restore-check <pins.json>")
+	prepare := len(args) == 3 && args[0] == "restore-prepare"
+	if !prepare && (len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" && args[0] != "restore-bind" && args[0] != "restore-check") {
+		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair|restore-bind|restore-check <pins.json> or fresh-install restore-prepare <pins.json> <operator-image@sha256:...>")
 		return 2
 	}
 	fail := func(stage string, err error) int {
@@ -126,6 +129,21 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d 
 		return 0
 	}
 	authority := newAuthority(p, c.kube, record, stdout)
+	if prepare {
+		if err := record.CheckReplacementAbsent(ctx); err != nil {
+			return fail("restore-prepare", err)
+		}
+		var bound bootstrap.RestoreStage
+		retain := func(stage bootstrap.RestoreStage) error {
+			bound = stage
+			return authority.retainReplacement(ctx, stage, args[2])
+		}
+		if err := bootstrap.PrepareRestoreReplacement(ctx, c.kube, c.meta, source, p.target(), args[2], authority.Fence, retain); err != nil {
+			return fail("restore-prepare", err)
+		}
+		fmt.Fprintf(stdout, "PASS restore-prepare claim_uid=%s volume_uid=%s replacement evidence retained, no restore authorized\n", bound.ClaimUID, bound.VolumeUID)
+		return 0
+	}
 	if args[0] == "restore-bind" {
 		bound, err := bootstrap.BindRestoreReplacement(ctx, c.kube, c.meta, source, p.target(), authority.Fence)
 		if err != nil {
@@ -145,6 +163,34 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d 
 	}
 	fmt.Fprintf(stdout, "PASS install receipt_uid=%s config_sha256=%s\n", receipt, digest)
 	return 0
+}
+
+// This record describes a prepared disk. It contains neither the source
+// document nor any approval, restoring marker or installation receipt.
+type replacementEvidence struct {
+	Version      int                        `json:"version"`
+	Target       bootstrap.FreshFleetTarget `json:"target"`
+	Replacement  bootstrap.RestoreStage     `json:"replacement"`
+	SourceUID    string                     `json:"source_uid"`
+	SourceSHA256 string                     `json:"source_sha256"`
+	Helper       string                     `json:"helper"`
+}
+
+func (a *authority) retainReplacement(ctx context.Context, stage bootstrap.RestoreStage, image string) error {
+	p := a.p
+	source, err := p.readSource(ctx, a.kube)
+	if err != nil {
+		return err
+	}
+	clear(source)
+	data, err := json.Marshal(replacementEvidence{1, p.target(), stage, p.SourceSecret.UID, p.SourceSecret.SHA256, image})
+	if err != nil {
+		return err
+	}
+	if err := a.Fence(ctx); err != nil {
+		return err
+	}
+	return a.record.RetainReplacement(ctx, data)
 }
 
 // readSource returns the uni-config document only from the pinned immutable

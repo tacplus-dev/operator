@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +68,7 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-func (h *harness) run(t *testing.T, mode string) (int, string, string) {
+func (h *harness) run(t *testing.T, mode string, extra ...string) (int, string, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "pins.json")
 	if err := os.WriteFile(path, []byte(h.pins), 0o600); err != nil {
@@ -89,7 +91,7 @@ func (h *harness) run(t *testing.T, mode string) (int, string, string) {
 	for k, v := range h.env {
 		env[k] = v
 	}
-	code := run([]string{mode, path}, jobEnv(env), &stdout, &stderr, d)
+	code := run(append([]string{mode, path}, extra...), jobEnv(env), &stdout, &stderr, d)
 	for _, out := range []string{stdout.String(), stderr.String()} {
 		if strings.Contains(out, sourceSentinel) || strings.Contains(out, documentSentinel) {
 			t.Fatalf("document bytes reached the job log:\n%s", out)
@@ -254,4 +256,63 @@ func TestRestoreBindRequiresPreflight(t *testing.T) {
 		t.Fatalf("restore binding skipped installer preflight: %d %s %s", code, stdout, stderr)
 	}
 	h.onlyReads(t)
+}
+
+func TestRestorePreparePreflight(t *testing.T) {
+	h := newHarness(t)
+	code, _, stderr := h.run(t, "restore-prepare", "operator@sha256:"+strings.Repeat("a", 64))
+	if code != 1 || h.checks != 1 || !strings.Contains(stderr, "FAIL restore-prepare: unexpected installation namespace identity") {
+		t.Fatalf("missing preparation preflight: %d %s", code, stderr)
+	}
+	h.onlyReads(t)
+}
+
+func TestRestorePrepareRefusals(t *testing.T) {
+	h := newHarness(t)
+	if code, _, stderr := h.run(t, "restore-prepare", "operator:latest"); code != 1 || !strings.Contains(stderr, "expected pinned replacement helper") {
+		t.Fatal(stderr)
+	}
+	h.onlyReads(t)
+	p := testPins(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := p.retention(h.store).RetainReplacement(ctx, []byte("prior")); err != nil {
+		t.Fatal(err)
+	}
+	h.store.writes = 0
+	if code, _, stderr := h.run(t, "restore-prepare", "operator@sha256:"+strings.Repeat("a", 64)); code != 1 || !strings.Contains(stderr, "prior replacement evidence") {
+		t.Fatal(stderr)
+	}
+	h.onlyReads(t)
+}
+
+func TestRestorePrepareEvidence(t *testing.T) {
+	h := newHarness(t)
+	p, err := parsePins([]byte(h.pins), jobEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	k := fake.NewClientset(h.secret)
+	r := p.retention(h.store)
+	a := newAuthority(p, k, r, io.Discard)
+	stage := bootstrap.RestoreStage{ClaimUID: claimUID, VolumeUID: volumeUID, Handle: "disk"}
+	image := "operator@sha256:" + strings.Repeat("a", 64)
+	if err := a.retainReplacement(ctx, stage, image); err != nil {
+		t.Fatal(err)
+	}
+	o, _ := r.Location()
+	o.Name += ".replacement"
+	body := h.store.objects[o]
+	var got replacementEvidence
+	if json.Unmarshal(body, &got) != nil || got != (replacementEvidence{1, p.target(), stage, p.SourceSecret.UID, p.SourceSecret.SHA256, image}) || bytes.Contains(body, []byte(sourceSentinel)) || h.store.writes != 1 {
+		t.Fatal("wrong retained replacement evidence")
+	}
+	h.secret.ResourceVersion = "999"
+	a = newAuthority(p, fake.NewClientset(h.secret), r, io.Discard)
+	if a.retainReplacement(ctx, stage, image) == nil || h.store.writes != 1 {
+		t.Fatal("wrote after source changed")
+	}
 }

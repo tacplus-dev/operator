@@ -22,7 +22,7 @@ import (
 
 func installPod(ns, phase, image, secret string) *corev1.Pod {
 	arch := helm.ArchToleration()
-	write := phase == "initialize"
+	write := phase == "initialize" || phase == "replacement-create"
 	c := corev1.Container{Name: "offline", Image: image, Command: []string{"java", "-version"},
 		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 		VolumeMounts:    []corev1.VolumeMount{{Name: "data", MountPath: helm.KernelDataMount, ReadOnly: !write}}}
@@ -35,6 +35,16 @@ func installPod(ns, phase, image, secret string) *corev1.Pod {
 	if phase == "bind" {
 		// Scheduling references the claim. Do not mount an unformatted disk.
 		c.VolumeMounts = nil
+	} else if phase == "replacement-create" || phase == "replacement-verify" {
+		p.Spec.SecurityContext.RunAsGroup = ptr.To(int64(65532))
+		c.SecurityContext.ReadOnlyRootFilesystem = ptr.To(true)
+		c.TerminationMessagePath = "/dev/termination-log"
+		mode := "verify"
+		if write {
+			mode = "create"
+			p.Spec.SecurityContext.FSGroup = ptr.To(int64(65532))
+		}
+		c.Command = []string{"/schematic-operator", "replacement-directory", mode}
 	} else {
 		main := "com.github.tacplusdev.kernel.cluster.VerifyInstallation"
 		if write {
@@ -221,6 +231,10 @@ func (a cloudInstall) runOfflinePod(ctx context.Context, r kernelReceipt, phase 
 			if len(cur.Status.ContainerStatuses) == 1 {
 				s := cur.Status.ContainerStatuses[0]
 				if s.Name == "offline" && s.RestartCount == 0 && s.State.Terminated != nil && s.State.Terminated.ExitCode == 0 {
+					if phase == "replacement-create" && s.State.Terminated.Message != "replacement-directory create" ||
+						phase == "replacement-verify" && s.State.Terminated.Message != "replacement-directory verify" {
+						return false, errors.New("unconfirmed replacement directory result")
+					}
 					return true, nil
 				}
 			}

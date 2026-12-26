@@ -40,21 +40,7 @@ func BindRestoreReplacement(ctx context.Context, client kubernetes.Interface, md
 	if err != nil {
 		return RestoreStage{}, err
 	}
-	check := func() error {
-		if err := a.checkFresh(ctx); err != nil {
-			return err
-		}
-		if err := errors.Join(a.writerInventory(ctx, md, false)...); err != nil {
-			return err
-		}
-		claims, err := client.CoreV1().PersistentVolumeClaims(r.namespace).List(ctx, metav1.ListOptions{Limit: 2})
-		if err != nil || claims.Continue != "" || len(claims.Items) != 1 ||
-			claims.Items[0].Name != "data-kernel-0" || claims.Items[0].Namespace != r.namespace ||
-			!freshKernelClaim(&claims.Items[0], r.claimUID) {
-			return errors.New("cannot confirm sole replacement claim")
-		}
-		return a.check(ctx)
-	}
+	check := func() error { return a.checkReplacement(ctx, md, r) }
 	i := kernelInstaller{client: client, bind: a.bind}
 	if err := i.bindDelayed(ctx, r, check); err != nil {
 		return RestoreStage{}, err
@@ -74,4 +60,84 @@ func BindRestoreReplacement(ctx context.Context, client kubernetes.Interface, md
 		return RestoreStage{}, err
 	}
 	return RestoreStage{r.claimUID, r.volumeUID, r.handle}, nil
+}
+
+func (a cloudInstall) checkReplacement(ctx context.Context, md metadata.Interface, r kernelReceipt) error {
+	if err := a.checkFresh(ctx); err != nil {
+		return err
+	}
+	if err := errors.Join(a.writerInventory(ctx, md, false)...); err != nil {
+		return err
+	}
+	claims, err := a.client.CoreV1().PersistentVolumeClaims(r.namespace).List(ctx, metav1.ListOptions{Limit: 2})
+	if err != nil || claims.Continue != "" || len(claims.Items) != 1 ||
+		claims.Items[0].Name != "data-kernel-0" || claims.Items[0].Namespace != r.namespace ||
+		!freshKernelClaim(&claims.Items[0], r.claimUID) {
+		return errors.New("cannot confirm sole replacement claim")
+	}
+	return a.check(ctx)
+}
+
+// PrepareRestoreReplacement starts from fresh pins, never a previous bind.
+// The supervisor keeps exclusive ownership through both mounts and retention.
+// The record is evidence for mapping review only. It cannot authorize restore.
+func PrepareRestoreReplacement(ctx context.Context, client kubernetes.Interface, md metadata.Interface, source []byte,
+	target FreshFleetTarget, image string, fence func(context.Context) error, retain func(RestoreStage) error) error {
+	if !pinnedImage.MatchString(image) || retain == nil {
+		return errors.New("expected pinned replacement helper and retention")
+	}
+	stage, err := BindRestoreReplacement(ctx, client, md, source, target, fence)
+	if err != nil {
+		return err
+	}
+	a := target.install()
+	a.client, a.fence = client, fence
+	r := a.target
+	r.claimUID, r.volumeUID, r.handle = stage.ClaimUID, stage.VolumeUID, stage.Handle
+	check := func() error {
+		if err := a.checkReplacement(ctx, md, r); err != nil {
+			return err
+		}
+		name, err := a.detached(ctx, r)
+		if err != nil {
+			return err
+		}
+		// Reject a second PV exposing the same physical disk before mounting it.
+		all, err := client.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
+		if err != nil || all.Continue != "" {
+			return errors.New("incomplete replacement volume inventory")
+		}
+		found := false
+		for i := range all.Items {
+			v := &all.Items[i]
+			c := v.Spec.CSI
+			if c == nil || c.Driver != r.driver || c.VolumeHandle != r.handle {
+				continue
+			}
+			if found || v.Name != name || !r.matches(v) || v.DeletionTimestamp != nil || v.Status.Phase != core.VolumeBound || c.ReadOnly ||
+				ptr.Deref(v.Spec.VolumeMode, core.PersistentVolumeFilesystem) != core.PersistentVolumeFilesystem {
+				return errors.New("aliased or changed replacement volume")
+			}
+			found = true
+		}
+		if !found {
+			return errors.New("missing replacement volume")
+		}
+		return a.check(ctx)
+	}
+	for _, phase := range []string{"replacement-create", "replacement-verify"} {
+		if err := check(); err != nil {
+			return err
+		}
+		if _, err := a.runPod(ctx, r, image, phase, ""); err != nil {
+			return err
+		}
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if err := retain(stage); err != nil {
+		return err
+	}
+	return check()
 }
