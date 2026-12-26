@@ -59,34 +59,46 @@ func (b restoreBinding) document() (string, error) {
 // establishing a disk, or starting a workload.
 func verifyRestoringMarker(ctx context.Context, c typed.CoreV1Interface, owner func() (restoreBinding, error),
 	observe func() (restoreObservation, error)) error {
+	_, _, err := verifyRestoreEvidence(ctx, c, owner, observe)
+	return err
+}
+
+func verifyRestoreEvidence(ctx context.Context, c typed.CoreV1Interface, owner func() (restoreBinding, error),
+	observe func() (restoreObservation, error)) (restoreBinding, string, error) {
 	if c == nil || owner == nil || observe == nil {
-		return errors.New("missing offline restore evidence")
+		return restoreBinding{}, "", errors.New("missing offline restore evidence")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return restoreBinding{}, "", err
 	}
 	want, err := owner()
 	if err != nil {
-		return err
+		return restoreBinding{}, "", err
 	}
 	raw, err := want.document()
 	if err != nil {
-		return err
+		return restoreBinding{}, "", err
 	}
-	got, err := observe()
-	if err != nil {
-		return err
-	}
-	if got != want.expected() {
-		return errors.New("offline restore evidence mismatch")
+	if err := want.checkObservation(observe); err != nil {
+		return restoreBinding{}, "", err
 	}
 	r := want.receipt
 	cm, err := c.ConfigMaps(r.namespace).Get(ctx, "kernel-installation", metav1.GetOptions{})
 	if err != nil {
-		return err
+		return restoreBinding{}, "", err
 	}
 	if !validMarkerObject(cm, r.namespace) || string(cm.UID) != r.markerUID || cm.Data["marker.json"] != raw {
-		return errors.New("unexpected offline restoring marker")
+		return restoreBinding{}, "", errors.New("unexpected offline restoring marker")
+	}
+	if err := want.checkOwner(ctx, owner); err != nil {
+		return restoreBinding{}, "", err
+	}
+	return want, cm.ResourceVersion, nil
+}
+
+func (want restoreBinding) checkOwner(ctx context.Context, owner func() (restoreBinding, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	current, err := owner()
 	if err != nil {
@@ -96,4 +108,99 @@ func verifyRestoringMarker(ctx context.Context, c typed.CoreV1Interface, owner f
 		return errors.New("offline restore authorization changed")
 	}
 	return ctx.Err()
+}
+
+func (want restoreBinding) checkObservation(observe func() (restoreObservation, error)) error {
+	got, err := observe()
+	if err != nil {
+		return err
+	}
+	if got != want.expected() {
+		return errors.New("offline restore evidence mismatch")
+	}
+	return nil
+}
+
+// Require affirmative evidence. An unavailable inventory is not an empty one.
+type restoreExclusion struct {
+	trafficAndWritersExcluded, sourceStopped, sourceDetached bool
+	sourceReadOnly, copyReadOnly                             bool
+	noConsumerPods, replacementFresh, replacementDetached    bool
+}
+
+type restoreGuards struct {
+	// Read the currently effective pipeline approval and independent latest
+	// publication digest. Expired or revoked approval must return an error.
+	approval  func() (restoreBinding, [32]byte, error)
+	exclusion func(restoreBinding) (restoreExclusion, error)
+}
+
+func (g restoreGuards) check(want restoreBinding) error {
+	approved, latest, err := g.approval()
+	if err != nil {
+		return err
+	}
+	if approved != want || latest != want.manifest {
+		return errors.New("offline restore approval or publication is not current")
+	}
+	state, err := g.exclusion(want)
+	if err != nil {
+		return err
+	}
+	if !state.trafficAndWritersExcluded || !state.sourceStopped || !state.sourceDetached ||
+		!state.sourceReadOnly || !state.copyReadOnly || !state.noConsumerPods || !state.replacementFresh || !state.replacementDetached {
+		return errors.New("offline restore exclusion not confirmed")
+	}
+	return nil
+}
+
+// The caller must hold continuous exclusion through dispatch. The version
+// pins the retained marker alongside its UID in the receipt. Never retry.
+func handoffOfflineRestore(ctx context.Context, c typed.CoreV1Interface, owner func() (restoreBinding, error),
+	observe func() (restoreObservation, error), guards restoreGuards, dispatch func(restoreBinding, string) error) error {
+	if dispatch == nil {
+		return errors.New("missing offline restore dispatch")
+	}
+	if guards.approval == nil || guards.exclusion == nil {
+		return errors.New("missing offline restore guards")
+	}
+	want, version, err := verifyRestoreEvidence(ctx, c, owner, observe)
+	if err != nil {
+		return err
+	}
+	if err := guards.check(want); err != nil {
+		return err
+	}
+	r := want.receipt
+	pv, err := kernelVolume(ctx, c, r.namespace, r.installation, r.claimUID)
+	if err != nil {
+		return err
+	}
+	if !r.matches(pv) {
+		return errors.New("kernel storage does not match owner receipt")
+	}
+	cm, err := c.ConfigMaps(r.namespace).Get(ctx, "kernel-installation", metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	raw, err := want.document()
+	if err != nil {
+		return err
+	}
+	if !validMarkerObject(cm, r.namespace) || string(cm.UID) != r.markerUID || cm.ResourceVersion != version || cm.Data["marker.json"] != raw {
+		return errors.New("offline restoring marker changed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := want.checkObservation(observe); err != nil {
+		return err
+	}
+	if err := guards.check(want); err != nil {
+		return err
+	}
+	if err := want.checkOwner(ctx, owner); err != nil {
+		return err
+	}
+	return dispatch(want, version)
 }
