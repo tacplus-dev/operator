@@ -12,6 +12,7 @@
 //	fresh-install restore-bind <pins.json>   bind a disposable replacement without initialization
 //	fresh-install restore-prepare <pins.json> <operator-image@sha256:...>   fresh bind, prepare and retain evidence
 //	fresh-install restore-establish <fresh.json> <plan.json> <helper@sha256:...> <latest.sha256> <measured-targets.sha256>
+//	fresh-install restore-check <fresh.json> <plan.json> <helper@sha256:...> <latest.sha256> <measured-targets.sha256>
 //	fresh-install restore-check <pins.json>   read-only planned restore evidence (restorePins)
 //
 // The job runs on a protected ref and supplies KUBECONFIG, an explicit file
@@ -65,22 +66,24 @@ type clients struct {
 }
 
 type deps struct {
-	connect func(context.Context, string) (*clients, func(), error)
-	check   func(context.Context, kubernetes.Interface, metadata.Interface, client.Reader, []byte, bootstrap.FreshFleetTarget) error
-	install func(context.Context, *rest.Config, []byte, bootstrap.FreshFleetTarget, bootstrap.FreshFleetAuthority) ([]byte, string, error)
-	repair  func(context.Context, *rest.Config, bootstrap.KernelRepair, func(context.Context) error) error
+	checkRestoreSource func([]byte, bootstrap.KernelRestore, string, string) error
+	connect            func(context.Context, string) (*clients, func(), error)
+	check              func(context.Context, kubernetes.Interface, metadata.Interface, client.Reader, []byte, bootstrap.FreshFleetTarget) error
+	install            func(context.Context, *rest.Config, []byte, bootstrap.FreshFleetTarget, bootstrap.FreshFleetAuthority) ([]byte, string, error)
+	repair             func(context.Context, *rest.Config, bootstrap.KernelRepair, func(context.Context) error) error
 }
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr,
-		deps{connect: connect, check: bootstrap.CheckFreshFleet, install: bootstrap.InstallFreshFleet, repair: bootstrap.RepairFreshKernel}))
+		deps{connect: connect, check: bootstrap.CheckFreshFleet, install: bootstrap.InstallFreshFleet, repair: bootstrap.RepairFreshKernel,
+			checkRestoreSource: bootstrap.CheckKernelRestoreSource}))
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d deps) int {
 	prepare := len(args) == 3 && args[0] == "restore-prepare"
-	establish := len(args) == 6 && args[0] == "restore-establish"
-	if !establish && !prepare && (len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" && args[0] != "restore-bind" && args[0] != "restore-check") {
-		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair|restore-bind|restore-check <pins.json> or fresh-install restore-prepare <pins.json> <operator-image@sha256:...> or fresh-install restore-establish <fresh.json> <plan.json> <helper@sha256:...> <latest.sha256> <measured-targets.sha256>")
+	fullRestore := len(args) == 6 && (args[0] == "restore-establish" || args[0] == "restore-check")
+	if !fullRestore && !prepare && (len(args) != 2 || args[0] != "check" && args[0] != "install" && args[0] != "repair" && args[0] != "restore-bind" && args[0] != "restore-check") {
+		fmt.Fprintln(stderr, "usage: fresh-install check|install|repair|restore-bind|restore-check <pins.json> or fresh-install restore-prepare <pins.json> <operator-image@sha256:...> or fresh-install restore-establish|restore-check <fresh.json> <plan.json> <helper@sha256:...> <latest.sha256> <measured-targets.sha256>")
 		return 2
 	}
 	fail := func(stage string, err error) int {
@@ -91,7 +94,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail("pins", errors.New("cannot read pins file"))
 	}
-	if establish || args[0] == "restore-check" {
+	if fullRestore || args[0] == "restore-check" {
 		return runRestore(args, raw, getenv, stdout, stderr, d)
 	}
 	if args[0] == "repair" {

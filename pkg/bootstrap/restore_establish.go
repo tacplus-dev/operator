@@ -46,24 +46,12 @@ func EstablishKernelRestore(ctx context.Context, client kubernetes.Interface, md
 	if _, err := secrets.Get(ctx, plan.Secret, meta.GetOptions{}); !apierrors.IsNotFound(err) {
 		return zero, errors.New("restore input absence unconfirmed")
 	}
-	u, k, err := a.unboundSource(source)
+	doc, boot, err := renderRestore(source, plan, config, digest)
 	if err != nil {
 		return zero, err
 	}
-	image, err := a.configureBinder(source)
-	if err != nil || image != plan.Image {
-		return zero, errors.New("unexpected restore image")
-	}
-	doc, err := bindKernel(u, k, r)
 	defer clear(doc)
-	if err != nil || configDigest(doc) != config || validateUniConfigForInstallation(doc, true, &r) != nil {
-		return zero, errors.New("invalid bound restore configuration")
-	}
-	boot, err := offlineBootstrap(doc)
 	defer clear(boot)
-	if err != nil || len(boot) == 0 || configDigest(boot) != digest {
-		return zero, errors.New("unexpected restore bootstrap")
-	}
 	volume, err := a.detached(ctx, r)
 	if err != nil {
 		return zero, err
@@ -137,4 +125,39 @@ func EstablishKernelRestore(ctx context.Context, client kubernetes.Interface, md
 		return zero, err
 	}
 	return plan, nil
+}
+
+// CheckKernelRestoreSource reproduces both established digests and the image
+// from the independently pinned preparation source without exposing its bytes.
+func CheckKernelRestoreSource(source []byte, plan KernelRestore, config, digest string) error {
+	doc, boot, err := renderRestore(source, plan, config, digest)
+	clear(doc)
+	clear(boot)
+	return err
+}
+
+func renderRestore(source []byte, plan KernelRestore, config, digest string) ([]byte, []byte, error) {
+	a := plan.Target.install()
+	r := a.target
+	r.claimUID, r.volumeUID, r.handle = plan.ClaimUID, plan.VolumeUID, plan.Handle
+	u, k, err := a.unboundSource(source)
+	if err != nil {
+		return nil, nil, err
+	}
+	image, err := a.configureBinder(source)
+	if err != nil || image != plan.Image {
+		return nil, nil, errors.New("unexpected restore image")
+	}
+	doc, err := bindKernel(u, k, r)
+	if err != nil || configDigest(doc) != config || validateUniConfigForInstallation(doc, true, &r) != nil {
+		clear(doc)
+		return nil, nil, errors.New("invalid bound restore configuration")
+	}
+	boot, err := offlineBootstrap(doc)
+	if err != nil || len(boot) == 0 || configDigest(boot) != digest {
+		clear(doc)
+		clear(boot)
+		return nil, nil, errors.New("unexpected restore bootstrap")
+	}
+	return doc, boot, nil
 }

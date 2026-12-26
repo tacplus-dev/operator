@@ -66,7 +66,8 @@ func TestOfflineRestorePod(t *testing.T) {
 				Manifest: b.manifest, Targets: b.targets, Image: in.image, Secret: in.secret, SecretUID: in.secretUID,
 				MarkerVersion: in.markerVersion, Stopped: in.stopped, Copy: in.copy, Pinned: in.pinned, Measured: in.measured, MaxBytes: in.maxBytes,
 			}
-			calls, deletes := 0, 0
+			calls, deletes, owners := 0, 0, 0
+			fencedDuringPod := false
 			cl.PrependReactor("delete", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
 				deletes++
 				return false, nil, nil
@@ -107,12 +108,19 @@ func TestOfflineRestorePod(t *testing.T) {
 			})
 			auth := KernelRestoreAuthority{
 				Fence: func(ctx context.Context) error {
+					if calls > deletes {
+						fencedDuringPod = true
+					}
 					if tc == "fence" {
 						return errors.New("lost fence")
 					}
 					return ctx.Err()
 				},
 				Owner: func(context.Context) (KernelRestore, error) {
+					owners++
+					if calls != 0 {
+						t.Fatal("Owner called after pod creation began")
+					}
 					current := plan
 					if tc == "owner" {
 						current.SecretUID = "other"
@@ -149,6 +157,9 @@ func TestOfflineRestorePod(t *testing.T) {
 				plan.Target.PipelineID = ""
 			}
 			err = RestoreKernelOffline(ctx, cl, plan, auth)
+			if tc == "success" && (owners != 3 || !fencedDuringPod) {
+				t.Fatalf("owners=%d fenced during pod=%v", owners, fencedDuringPod)
+			}
 			wantCalls := 0
 			if tc == "success" || tc == "exit" || tc == "cancel-running" {
 				wantCalls = 1

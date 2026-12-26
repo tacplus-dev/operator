@@ -39,9 +39,10 @@ func runRestore(args []string, raw []byte, getenv func(string) string, stdout, s
 		fmt.Fprintf(stderr, "FAIL %s: %s\n", args[0], reason)
 		return 1
 	}
+	full := len(args) == 6
 	establish := args[0] == "restore-establish"
 	var installed pins
-	if establish {
+	if full {
 		var err error
 		installed, err = reviewedPins(raw)
 		if err != nil {
@@ -63,8 +64,11 @@ func runRestore(args []string, raw []byte, getenv func(string) string, stdout, s
 	}
 	plan := p.Plan
 	t := plan.Target
-	if establish {
-		if !bootstrap.ValidReplacementHelper(args[3]) || plan.Target != installed.target() || p.ReceiptPrefix != installed.ReceiptPrefix || plan.ReceiptUID != "" || plan.SecretUID != "" || plan.MarkerUID != "" || plan.MarkerVersion != "" ||
+	if full {
+		empty := plan.ReceiptUID == "" && plan.SecretUID == "" && plan.MarkerUID == "" && plan.MarkerVersion == ""
+		complete := uuidPattern.MatchString(plan.ReceiptUID) && plan.SecretUID != "" && plan.MarkerUID != "" && plan.MarkerVersion != ""
+		if (establish && !empty) || (!establish && !complete) || !bootstrap.ValidReplacementHelper(args[3]) ||
+			plan.Target != installed.target() || p.ReceiptPrefix != installed.ReceiptPrefix ||
 			!independentDigests(args[4], args[5], plan) {
 			return fail("invalid preparation, publication or mapping pins")
 		}
@@ -86,10 +90,12 @@ func runRestore(args []string, raw []byte, getenv func(string) string, stdout, s
 	}
 	defer closeClients()
 	a := newAuthority(installed, c.kube, installed.retention(c.store), stdout)
-	if establish {
+	scope := ""
+	check := func() error { return p.checkOwner(ctx, a) }
+	if full {
 		stage := bootstrap.RestoreStage{ClaimUID: plan.ClaimUID, VolumeUID: plan.VolumeUID, Handle: plan.Handle}
 		evidence, err := installed.replacementRecord(stage, args[3])
-		if err != nil || a.record.CheckAbsent(ctx) != nil || a.record.VerifyReplacement(ctx, evidence) != nil {
+		if err != nil || (establish && a.record.CheckAbsent(ctx) != nil) || a.record.VerifyReplacement(ctx, evidence) != nil {
 			return fail("replacement or receipt slot unconfirmed")
 		}
 		source, err := installed.readSource(ctx, c.kube)
@@ -103,28 +109,42 @@ func runRestore(args []string, raw []byte, getenv func(string) string, stdout, s
 			if err != nil || a.record.VerifyReplacement(ctx, evidence) != nil || !independentDigests(args[4], args[5], plan) {
 				return errRefused
 			}
-			if a.receiptUID != "" && a.record.Verify(ctx, a.receiptUID, p.ConfigSHA256) != nil {
+			// Only establishment acquires a receipt via Retain. Both check modes
+			// verify the plan receipt and retained record in checkOwner.
+			if establish && a.receiptUID != "" && a.record.Verify(ctx, a.receiptUID, p.ConfigSHA256) != nil {
 				return errRefused
 			}
 			return a.Fence(ctx)
 		}
-		p.Plan, err = bootstrap.EstablishKernelRestore(ctx, c.kube, c.meta, source, plan, p.Stages, p.ConfigSHA256, p.BootstrapSHA256, fence, a.Retain)
-		if err != nil || p.checkOwner(ctx, a) != nil || fence(ctx) != nil {
-			return fail("storage or configuration unconfirmed, keep isolated and reconcile")
+		if establish {
+			p.Plan, err = bootstrap.EstablishKernelRestore(ctx, c.kube, c.meta, source, plan, p.Stages, p.ConfigSHA256, p.BootstrapSHA256, fence, a.Retain)
+			if err != nil || p.checkOwner(ctx, a) != nil || fence(ctx) != nil {
+				return fail("storage or configuration unconfirmed, keep isolated and reconcile")
+			}
+			fmt.Fprintf(stdout, "PASS restore-establish receipt_uid=%s marker_uid=%s marker_version=%q secret_uid=%s no restore authorized\n", printable(p.Plan.ReceiptUID), printable(p.Plan.MarkerUID), p.Plan.MarkerVersion, printable(p.Plan.SecretUID))
+			return 0
 		}
-		fmt.Fprintf(stdout, "PASS restore-establish receipt_uid=%s marker_uid=%s marker_version=%q secret_uid=%s no restore authorized\n", printable(p.Plan.ReceiptUID), printable(p.Plan.MarkerUID), p.Plan.MarkerVersion, printable(p.Plan.SecretUID))
-		return 0
+		if d.checkRestoreSource == nil || d.checkRestoreSource(source, plan, p.ConfigSHA256, p.BootstrapSHA256) != nil {
+			return fail("source, image or configuration changed")
+		}
+		scope = "preparation verified, "
+		check = func() error {
+			if fence(ctx) != nil {
+				return errRefused
+			}
+			return p.checkOwner(ctx, a)
+		}
 	}
-	if p.checkOwner(ctx, a) != nil {
+	if check() != nil {
 		return fail("replacement owner evidence unavailable")
 	}
 	if bootstrap.CheckKernelRestoreStorage(ctx, c.kube, c.meta, plan, p.Stages, p.BootstrapSHA256) != nil {
 		return fail("stopped storage, input or writer inventory unconfirmed")
 	}
-	if p.checkOwner(ctx, a) != nil {
+	if check() != nil {
 		return fail("replacement owner evidence changed")
 	}
-	fmt.Fprintf(stdout, "PASS restore-check receipt_uid=%s snapshot only, no restore authorized\n", plan.ReceiptUID)
+	fmt.Fprintf(stdout, "PASS restore-check receipt_uid=%s %ssnapshot only, no restore authorized\n", plan.ReceiptUID, scope)
 	return 0
 }
 
