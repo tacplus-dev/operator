@@ -79,31 +79,39 @@ func offlineBootstrap(doc []byte) ([]byte, error) {
 	return dc.BootstrapYAMLs[0], nil
 }
 
+func (a *cloudInstall) configureBinder(source []byte) (string, error) {
+	uc, err := ParseUniConfig(source)
+	if err != nil {
+		return "", errors.New("invalid installation document")
+	}
+	cfg, err := UniConfigOperator(uc)
+	if err != nil {
+		return "", errors.New("invalid operator configuration")
+	}
+	g, err := newGenerator()
+	if err != nil {
+		return "", err
+	}
+	image := g.KernelImage(cfg)
+	if !pinnedImage.MatchString(image) {
+		return "", errors.New("expected pinned kernel image")
+	}
+	a.bind = func(ctx context.Context, r kernelReceipt) error {
+		_, err := a.runPod(ctx, r, image, "bind", "")
+		return err
+	}
+	return image, nil
+}
+
 // run is intentionally not registered on the public command. The protected
 // supervisor must continuously fence unrelated writers, controllers and traffic.
 func (a cloudInstall) run(ctx context.Context, source []byte) ([]byte, string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return nil, "", errors.New("expected bounded protected job")
 	}
-	uc, err := ParseUniConfig(source)
-	if err != nil {
-		return nil, "", errors.New("invalid installation document")
-	}
-	cfg, err := UniConfigOperator(uc)
-	if err != nil {
-		return nil, "", errors.New("invalid operator configuration")
-	}
-	g, err := newGenerator()
+	image, err := a.configureBinder(source)
 	if err != nil {
 		return nil, "", err
-	}
-	image := g.KernelImage(cfg)
-	if !pinnedImage.MatchString(image) {
-		return nil, "", errors.New("expected pinned kernel image")
-	}
-	a.bind = func(ctx context.Context, r kernelReceipt) error {
-		_, err := a.runPod(ctx, r, image, "bind", "")
-		return err
 	}
 	var bootstrap []byte
 	step := func(ctx context.Context, r kernelReceipt, phase string, doc []byte) (out []byte, err error) {
@@ -194,7 +202,7 @@ func (a cloudInstall) runOfflinePod(ctx context.Context, r kernelReceipt, phase 
 		return pods.Delete(cleanupCtx, p.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &p.UID}})
 	}
 	defer func() {
-		if err != nil {
+		if err != nil && cleanup != nil {
 			_ = cleanup()
 		}
 	}()
@@ -241,6 +249,7 @@ func (a cloudInstall) runOfflinePod(ctx context.Context, r kernelReceipt, phase 
 	if err := cleanup(); err != nil {
 		return nil, err
 	}
+	cleanup = nil // A later detach failure must not issue a second delete.
 	err = wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
 		if err := a.fence(ctx); err != nil {
 			return false, err

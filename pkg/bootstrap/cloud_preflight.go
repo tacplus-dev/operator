@@ -66,7 +66,11 @@ func (a cloudInstall) preflight(ctx context.Context, meta metadata.Interface) er
 // inventory only reads: no workloads, claims, receipt, marker or Helm
 // release storage may exist in the target namespace.
 func (a cloudInstall) inventory(ctx context.Context, meta metadata.Interface) []error {
-	failures := []error{a.checkStopped(ctx), a.checkFresh(ctx)}
+	return append([]error{a.checkFresh(ctx)}, a.writerInventory(ctx, meta, true)...)
+}
+
+func (a cloudInstall) writerInventory(ctx context.Context, meta metadata.Interface, requireNoClaims bool) []error {
+	failures := []error{a.checkStopped(ctx)}
 	// A scaled-to-zero controller can start again. A Helm release also survives
 	// deletion of all its pods. Query metadata only in the target namespace.
 	for _, group := range []struct {
@@ -78,6 +82,9 @@ func (a cloudInstall) inventory(ctx context.Context, meta metadata.Interface) []
 		{"batch", []string{"jobs", "cronjobs"}},
 	} {
 		for _, resource := range group.resources {
+			if resource == "persistentvolumeclaims" && !requireNoClaims {
+				continue
+			}
 			opts := metav1.ListOptions{Limit: 1}
 			description := resource
 			if resource == "secrets" || resource == "configmaps" {
